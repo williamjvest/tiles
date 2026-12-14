@@ -246,7 +246,7 @@ func runConnect(host: String, recorder: (any TrafficRecorder)?) {
                 // refused every command, the PTP device reset included, until the cable came out.
                 await backend.disconnect()
                 sema.signal(); return
-            case .failed(let msg):
+            case .failed(let msg), .inUse(let msg):
                 fputs("Failed: \(msg)\n", stderr)
                 sema.signal(); return
             case .disconnected:
@@ -291,7 +291,7 @@ func runDump(host: String, recorder: (any TrafficRecorder)?) {
                         sema.signal()
                     }
                 }
-            case .failed(let msg):
+            case .failed(let msg), .inUse(let msg):
                 fputs("Failed: \(msg)\n", stderr); sema.signal(); return
             case .fingerprintChanged(let observed):
                 fputs("SSH host key \(observed) doesn't match the pinned fingerprint\n", stderr); sema.signal(); return
@@ -323,6 +323,8 @@ func runSet(host: String, codeOrName: String, value: String, recorder: (any Traf
                 sema.signal(); return
             } else if case .failed(let msg) = state.connection {
                 fputs("Failed: \(msg)\n", stderr); sema.signal(); return
+            } else if case .inUse(let msg) = state.connection {
+                fputs("In use: \(msg)\n", stderr); sema.signal(); return
             }
         }
     }
@@ -367,7 +369,7 @@ func runRec(host: String, action: String, recorder: (any TrafficRecorder)?) {
                     break
                 }
                 sema.signal(); return
-            case .failed(let msg):
+            case .failed(let msg), .inUse(let msg):
                 fputs("Failed: \(msg)\n", stderr); sema.signal(); return
             case .fingerprintChanged(let observed):
                 fputs("SSH host key \(observed) doesn't match the pinned fingerprint\n", stderr); sema.signal(); return
@@ -388,6 +390,7 @@ func runWatch(host: String, seconds: Double, recorder: (any TrafficRecorder)?) {
         var watching = false
         for await state in backend.updates {
             if case .failed(let msg) = state.connection { fputs("Failed: \(msg)\n", stderr); sema.signal(); return }
+            if case .inUse(let msg) = state.connection { fputs("In use: \(msg)\n", stderr); sema.signal(); return }
             if state.connection == .connected, !watching {
                 watching = true
                 print("Connected; watching \(Int(seconds)) s")
@@ -662,7 +665,7 @@ func runLUTList(host: String, recorder: (any TrafficRecorder)?) {
                     }
                 }
                 sema.signal(); return
-            case .failed(let msg):
+            case .failed(let msg), .inUse(let msg):
                 fputs("Failed: \(msg)\n", stderr); sema.signal(); return
             case .fingerprintChanged(let observed):
                 fputs("SSH host key \(observed) doesn't match the pinned fingerprint\n", stderr); sema.signal(); return
@@ -729,7 +732,7 @@ func runLUTImport(host: String, cubePath: String, slot: Int, displayName: String
                     fputs("\(error)\n", stderr)
                 }
                 sema.signal(); return
-            case .failed(let msg):
+            case .failed(let msg), .inUse(let msg):
                 fputs("Failed: \(msg)\n", stderr); sema.signal(); return
             case .fingerprintChanged(let observed):
                 fputs("SSH host key \(observed) doesn't match the pinned fingerprint\n", stderr); sema.signal(); return
@@ -1384,6 +1387,7 @@ func runSend(host: String, name: String, value: String, recorder: (any TrafficRe
         for await state in backend.updates {
             latest.state = state
             if case .failed(let msg) = state.connection { fputs("Failed: \(msg)\n", stderr); sema.signal(); return }
+            if case .inUse(let msg) = state.connection { fputs("In use: \(msg)\n", stderr); sema.signal(); return }
             // Wait for the base ISO names too (fetched after the first property read), as the app would have them.
             guard !sent, state.connection == .connected, state.iso != nil, state.baseISO != nil else { continue }
             sent = true

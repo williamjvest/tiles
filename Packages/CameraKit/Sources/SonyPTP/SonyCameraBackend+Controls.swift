@@ -249,6 +249,7 @@ extension SonyCameraBackend {
         // An FX6's: a shooting mode brings its own of nearly everything; ECS, auto iris and proxy recording turn
         // others display-only or show them.
         SDIPropCode.movieShootingMode.rawValue, SDIPropCode.ecsSetting.rawValue, SDIPropCode.irisModeSetting.rawValue,
+        SDIPropCode.shutterSlow.rawValue, SDIPropCode.shutterSlowFrames.rawValue,
         SDIPropCode.recorderControlProxy.rawValue, SDIPropCode.ndFilterModeSetting.rawValue,
         SDIPropCode.gainControlSetting.rawValue, SDIPropCode.gainBaseSensitivity.rawValue,
     ]
@@ -418,6 +419,26 @@ extension SonyCameraBackend {
         if mode == .speed, rawProps[SDIPropCode.shutterSetting.rawValue] != nil {
             await setProp(code: SDIPropCode.shutterSetting.rawValue, data: Data([0x02]))
         }
+    }
+
+    func setSlowShutterCmd(_ on: Bool) async {
+        // Shutter Slow 0xD014: 0x01 OFF, 0x02 ON.
+        await setProp(code: SDIPropCode.shutterSlow.rawValue, data: Data([on ? 0x02 : 0x01]))
+    }
+
+    func setSlowShutterFramesCmd(_ frames: Int) async {
+        // Shutter Slow Frames 0xD015: UINT8 frame count (2–64). Validate against the camera's list when present.
+        guard (1...255).contains(frames) else { return }
+        let raw = UInt8(frames)
+        if let prop = rawProps[SDIPropCode.shutterSlowFrames.rawValue] {
+            let allowed = prop.enumCurrentUInt8().isEmpty ? prop.enumAllUInt8() : prop.enumCurrentUInt8()
+            if !allowed.isEmpty && !allowed.contains(raw) {
+                state.warnings.append("Unsupported slow shutter frames: \(frames)")
+                emit()
+                return
+            }
+        }
+        await setProp(code: SDIPropCode.shutterSlowFrames.rawValue, data: Data([raw]))
     }
 
     func setFocusModeCmd(_ label: String) async {

@@ -35,7 +35,7 @@ struct GrabStillTile: View {
                 .buttonStyle(.plain)
                 .disabled(!enabled || waiting)
                 .accessibilityLabel("Grab Still")
-                .accessibilityValue(shown.map { $0.saved ? "Saved" : ($0.message ?? "Not saved") } ?? "")
+                .accessibilityValue(shown.map { $0.saved ? "Saved" : ($0.message ?? "Not saved") } ?? (waiting ? "Grabbing" : ""))
                 .accessibilityHint("Saves a still frame to the camera's card")
             }
         }

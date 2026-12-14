@@ -8,7 +8,8 @@ import { WebSocketServer } from 'ws'
 import { TwccClient, heartbeat } from '../src/client.js'
 import { createState, applySnapshot, applyChanges, applyCamerasUpdate, markAllUnknown } from '../src/state.js'
 import { buildFeedbacks } from '../src/feedbacks.js'
-import { buildVariableValues, formatPlaybackTime } from '../src/variables.js'
+import { buildVariableDefinitions, buildVariableValues, formatPlaybackTime } from '../src/variables.js'
+import { CAMERA_CHANGE_FEEDBACKS } from '../src/main.js'
 import { ALL_FIELD_NAMES } from '../src/protocol.js'
 import { BOOL_FIELDS, buildActions, LensDrives } from '../src/actions.js'
 import { buildPresets } from '../src/presets.js'
@@ -1093,5 +1094,147 @@ describe('Grab Still feedback', () => {
 		const preset = presets['cam_uuid-a_grab_still'] as { name: string } | undefined
 		expect(preset).toBeDefined()
 		expect(preset!.name).toBe('Grab Still')
+	})
+
+	it('every camera-scoped feedback (including grab_still_saved) is re-checked on changes', () => {
+		const state = createState()
+		applySnapshot(state, [makeDemoCamera('uuid-A', 'A')], [makeDemoPage('p1', 'A', ['uuid-A'])])
+		const allFeedbackIds = Object.keys(buildFeedbacks(state))
+		const globalOnly = new Set(['radio_bars_below', 'controls_locked'])
+		const expectedCameraFeedbacks = allFeedbackIds.filter((id) => !globalOnly.has(id)).sort()
+		expect([...CAMERA_CHANGE_FEEDBACKS].sort()).toEqual(expectedCameraFeedbacks)
+		expect(CAMERA_CHANGE_FEEDBACKS).toContain('grab_still_saved')
+	})
+
+	it('still-grab variables expose capability and last still result, and clear on disconnect', () => {
+		const state = createState()
+		const cam = makeDemoCamera('uuid-A', 'A')
+		applySnapshot(state, [cam], [makeDemoPage('p1', 'A', ['uuid-A'])])
+
+		const defs = buildVariableDefinitions(state)
+		expect(defs['A_can_grab_still']).toBeDefined()
+		expect(defs['A_last_still_saved']).toBeDefined()
+		expect(defs['A_last_still']).toBeDefined()
+
+		expect(buildVariableValues(state)['A_can_grab_still']).toBe('false')
+		expect(buildVariableValues(state)['A_last_still_saved']).toBe('')
+		expect(buildVariableValues(state)['A_last_still']).toBe('')
+
+		applyChanges(state, 'uuid-A', { canGrabStill: true, lastStill: { saved: true } })
+		expect(buildVariableValues(state)['A_can_grab_still']).toBe('true')
+		expect(buildVariableValues(state)['A_last_still_saved']).toBe('true')
+		expect(buildVariableValues(state)['A_last_still']).toBe('Saved')
+
+		applyChanges(state, 'uuid-A', { lastStill: { saved: false, message: 'No media' } })
+		expect(buildVariableValues(state)['A_last_still_saved']).toBe('false')
+		expect(buildVariableValues(state)['A_last_still']).toBe('No media')
+
+		applyChanges(state, 'uuid-A', { lastStill: { saved: false } })
+		expect(buildVariableValues(state)['A_last_still']).toBe('Not saved')
+
+		markAllUnknown(state)
+		expect(buildVariableValues(state)['A_can_grab_still']).toBe('false')
+		expect(buildVariableValues(state)['A_last_still_saved']).toBe('')
+		expect(buildVariableValues(state)['A_last_still']).toBe('')
+	})
+})
+
+describe('Record All (Current Page)', () => {
+	type RecordSent = { type: string; target?: { cameraID?: string }; link?: false | 'app'; command?: { set?: string; value?: string } }
+
+	function runRecordAll(state: TwccState): RecordSent[] {
+		const sent: RecordSent[] = []
+		const actions = buildActions(state, (msg) => { sent.push(msg as RecordSent) }, new LensDrives())
+		const action = actions['record_all']
+		if (!action || !('callback' in action)) throw new Error('record_all not found')
+		void action.callback({ options: {}, id: '1', controlId: 'x', actionId: 'record_all' } as never, undefined as never)
+		return sent
+	}
+
+	it('starts every idle reachable camera when none are rolling, skipping offline cameras', () => {
+		const state = createState()
+		const a = makeDemoCamera('uuid-A', 'A', true)
+		const b = makeDemoCamera('uuid-B', 'B', false)
+		const c = makeDemoCamera('uuid-C', 'C', true)
+		applySnapshot(state, [a, b, c], [makeDemoPage('p1', 'Main', ['uuid-A', 'uuid-B', 'uuid-C'], true)])
+
+		expect(runRecordAll(state)).toEqual([
+			{ type: 'command', target: { cameraID: 'uuid-A' }, link: false, command: { set: 'record', value: 'recording' } },
+			{ type: 'command', target: { cameraID: 'uuid-C' }, link: false, command: { set: 'record', value: 'recording' } },
+		])
+	})
+
+	it('stops only rolling cameras when any camera on the current page is rolling (never toggles idle cameras on)', () => {
+		const state = createState()
+		const a = makeDemoCamera('uuid-A', 'A', true)
+		a.fields.record = { value: 'recording', writable: true }
+		const b = makeDemoCamera('uuid-B', 'B', true)
+		b.fields.record = { value: 'idle', writable: true }
+		const c = makeDemoCamera('uuid-C', 'C', true)
+		c.fields.record = { value: 'recording', writable: true, request: 'stop' }
+		applySnapshot(state, [a, b, c], [makeDemoPage('p1', 'Main', ['uuid-A', 'uuid-B', 'uuid-C'], true)])
+
+		expect(runRecordAll(state)).toEqual([
+			{ type: 'command', target: { cameraID: 'uuid-A' }, link: false, command: { set: 'record', value: 'idle' } },
+			{ type: 'command', target: { cameraID: 'uuid-C' }, link: false, command: { set: 'record', value: 'idle' } },
+		])
+	})
+
+	it('holds a second start while a start request is already pending, and sends nothing when offline', () => {
+		const state = createState()
+		const a = makeDemoCamera('uuid-A', 'A', true)
+		a.fields.record = { value: 'idle', writable: true, request: 'start' }
+		const b = makeDemoCamera('uuid-B', 'B', true)
+		applySnapshot(state, [a, b], [makeDemoPage('p1', 'Main', ['uuid-A', 'uuid-B'], true)])
+		expect(runRecordAll(state)).toEqual([])
+
+		markAllUnknown(state)
+		expect(runRecordAll(state)).toEqual([])
+	})
+
+	it('feedbacks, variables, and global preset reflect current-page recording state', () => {
+		const state = createState()
+		const a = makeDemoCamera('uuid-A', 'A', true)
+		const b = makeDemoCamera('uuid-B', 'B', true)
+		applySnapshot(state, [a, b], [makeDemoPage('p1', 'Main', ['uuid-A', 'uuid-B'], true)])
+
+		const evalFb = (id: string) => {
+			const fb = buildFeedbacks(state)[id]
+			if (!fb || fb.type !== 'boolean') throw new Error(`${id} not found`)
+			return fb.callback({ options: {}, id: '1', controlId: 'x', type: 'boolean', previousOptions: null, feedbackId: id }, undefined as never)
+		}
+
+		// Idle
+		expect(evalFb('record_all_recording')).toBe(false)
+		expect(evalFb('record_all_pending')).toBe(false)
+		expect(buildVariableValues(state)['page_rec_rolling']).toBe('0')
+		expect(buildVariableValues(state)['page_rec_total']).toBe('2')
+		expect(buildVariableValues(state)['page_rec_status']).toBe('IDLE')
+
+		// Pending start
+		a.fields.record = { value: 'idle', writable: true, request: 'start' }
+		expect(evalFb('record_all_recording')).toBe(false)
+		expect(evalFb('record_all_pending')).toBe(true)
+
+		// One rolling (pending stays false while rolling so red wins)
+		a.fields.record = { value: 'recording', writable: true, request: 'stop' }
+		expect(evalFb('record_all_recording')).toBe(true)
+		expect(evalFb('record_all_pending')).toBe(false)
+		expect(buildVariableValues(state)['page_rec_rolling']).toBe('1')
+		expect(buildVariableValues(state)['page_rec_status']).toBe('1/2')
+
+		// Disconnected -> none reachable
+		markAllUnknown(state)
+		expect(evalFb('record_all_recording')).toBe(false)
+		expect(evalFb('record_all_pending')).toBe(false)
+		expect(buildVariableValues(state)['page_rec_status']).toBe('—')
+
+		// Global preset exists and invokes record_all
+		const { presets, structure } = buildPresets(state)
+		const preset = presets['global_record_all'] as { steps: Array<{ down: Array<{ actionId: string }> }> } | undefined
+		expect(preset).toBeDefined()
+		expect(preset!.steps[0].down[0].actionId).toBe('record_all')
+		const globalSection = structure.find((s) => s.id === 'section_global')
+		expect(globalSection?.definitions[0]).toMatchObject({ presets: ['global_record_all', 'global_lock'] })
 	})
 })

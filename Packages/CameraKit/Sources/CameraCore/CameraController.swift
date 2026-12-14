@@ -37,6 +37,13 @@ public final class CameraController: Identifiable {
     @ObservationIgnored private let initialRetryDelay: Double
     /// The app is in the background: stay disconnected until `resume()`.
     @ObservationIgnored private var isSuspended = false
+    /// Set while a peer Tiles instance holds this single-client camera (suppresses trailing `.disconnected` updates
+    /// from overwriting `.inUse` or triggering auto-reconnect).
+    @ObservationIgnored private var peerHoldReason: String?
+    /// Optional hook when the user explicitly taps Take Over on an `.inUse` camera (asks the peer to release first).
+    @ObservationIgnored var onTakeOver: ((CameraController) -> Void)?
+    /// Optional hook on `resume()` so the store can check single-client peer leases before reconnecting.
+    @ObservationIgnored var onResume: ((CameraController) -> Void)?
 
     /// What this camera reported the last time it was connected (saved with the camera).
     public private(set) var lastSeen: CameraProfile?
@@ -100,8 +107,8 @@ public final class CameraController: Identifiable {
     /// Called when a state arrives that this controller's store wants to inspect (e.g. FX3 auto-page).
     @ObservationIgnored var onStateUpdated: ((CameraController) -> Void)?
 
-    /// Starts listening and connects. Call once: the backend's update stream has a single consumer.
-    public func start() {
+    /// Starts listening and (by default) connects. Call once: the backend's update stream has a single consumer.
+    public func start(connectImmediately: Bool = true) {
         guard listener == nil else { return }
         let updates = backend.updates
         listener = Task { [weak self] in
@@ -110,6 +117,17 @@ public final class CameraController: Identifiable {
                 // A round trip is only true of a live link. A backend that loses one keeps its last average, and the
                 // Latency is only meaningful on a live link: anything but connected shows none.
                 var next = update
+                // While paused for a peer lease, keep `.inUse` instead of letting a trailing `.disconnected` restart retries.
+                if let hold = self.peerHoldReason {
+                    switch next.connection {
+                    case .disconnected, .failed, .inUse:
+                        next.connection = .inUse(hold)
+                    case .connected:
+                        self.peerHoldReason = nil
+                    default:
+                        break
+                    }
+                }
                 if next.connection != .connected { next.latencyMilliseconds = nil }
                 self.timeTake(&next)
                 // The meters, out of the state into `audioMeters`. A change in them alone (a VENICE sends them several
@@ -132,8 +150,10 @@ public final class CameraController: Identifiable {
                 self.onStateUpdated?(self)
             }
         }
-        let backend = self.backend
-        Task { await backend.connect() }
+        if connectImmediately {
+            let backend = self.backend
+            Task { await backend.connect() }
+        }
     }
 
     /// Gives every take its start, whoever started it. A backend that times its own REC says when (Tiles' REC on a Sony
@@ -168,6 +188,7 @@ public final class CameraController: Identifiable {
     }
 
     public func disconnect() {
+        peerHoldReason = nil
         retryTask?.cancel()
         retryTask = nil
         listener?.cancel()
@@ -176,12 +197,57 @@ public final class CameraController: Identifiable {
         Task { await backend.disconnect() }
     }
 
+    /// Pauses this single-client camera because another Tiles device holds it (or took over). Disconnects cleanly and
+    /// does not auto-retry until the peer lets go (`connectAfterPeerRelease`) or the operator taps Take Over.
+    public func holdInUse(_ reason: String) {
+        guard !isSuspended else { return }
+        let wasConnectedOrTrying = state.connection == .connected || state.connection == .connecting || state.connection == .stale
+        peerHoldReason = reason
+        retryTask?.cancel()
+        retryTask = nil
+        if state.connection != .inUse(reason) {
+            state.connection = .inUse(reason)
+            state.latencyMilliseconds = nil
+            audioMeters = nil
+            onStateUpdated?(self)
+        }
+        if wasConnectedOrTrying {
+            ActivityLog.shared.note(slot.host, "\(reason): pausing connection")
+            let backend = self.backend
+            Task { await backend.disconnect() }
+        }
+    }
+
+    /// The peer that held this single-client camera let go on the network: reconnect automatically.
+    public func connectAfterPeerRelease() {
+        guard peerHoldReason != nil, !isSuspended, listener != nil else { return }
+        peerHoldReason = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retryDelay = initialRetryDelay
+        ActivityLog.shared.note(slot.host, "other Tiles device released camera: connecting")
+        let backend = self.backend
+        Task { await backend.connect() }
+    }
+
+    /// Triggers a direct backend connect (used after an initial peer-lease peek or Take Over release).
+    public func connectNow() {
+        guard !isSuspended, listener != nil else { return }
+        peerHoldReason = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retryDelay = initialRetryDelay
+        let backend = self.backend
+        Task { await backend.connect() }
+    }
+
     /// The app is going to the background. iOS suspends it and the sockets die anyway, so close cleanly now:
     /// that also frees the camera, which serves one controller at a time. A take in progress keeps rolling
     /// (a dropped session doesn't stop REC on the FX3).
     public func suspend() {
         ActivityLog.shared.note(slot.host, "app going to the background: closing")
         isSuspended = true
+        peerHoldReason = nil
         retryTask?.cancel()
         retryTask = nil
         let backend = self.backend
@@ -193,9 +259,14 @@ public final class CameraController: Identifiable {
         guard isSuspended else { return }
         ActivityLog.shared.note(slot.host, "app back: reconnecting")
         isSuspended = false
-        retryDelay = 1
-        let backend = self.backend
-        Task { await backend.connect() }
+        peerHoldReason = nil
+        retryDelay = initialRetryDelay
+        if let onResume {
+            onResume(self)
+        } else {
+            let backend = self.backend
+            Task { await backend.connect() }
+        }
     }
 
     private func followConnection(_ connection: ConnectionState) {
@@ -207,20 +278,28 @@ public final class CameraController: Identifiable {
         case .failed, .disconnected:
             scheduleReconnect()
         default:
-            break  // connecting, awaiting approval, or a changed fingerprint that the user has to decide on
+            break  // connecting, awaiting approval, fingerprint changed, or inUse (never auto-retry while in use)
         }
     }
 
-    /// The camera is back (plugged in again): a link that's down reconnects now, not when its retry comes round.
+    /// The camera is back (plugged in again), or the operator tapped Reconnect / Take Over.
     public func reconnectNow() {
         guard !isSuspended, listener != nil else { return }
+        let wasInUse: Bool
         switch state.connection {
-        case .failed, .disconnected: break
+        case .failed, .disconnected: wasInUse = false
+        case .inUse: wasInUse = true
         default: return
         }
+        peerHoldReason = nil
         retryTask?.cancel()
         retryTask = nil
         retryDelay = initialRetryDelay
+        if wasInUse, let onTakeOver {
+            ActivityLog.shared.note(slot.host, "taking over camera")
+            onTakeOver(self)
+            return
+        }
         ActivityLog.shared.note(slot.host, "plugged back in, or tapped: reconnecting")
         let backend = self.backend
         Task { await backend.connect() }
@@ -230,8 +309,10 @@ public final class CameraController: Identifiable {
     /// that comes back shouldn't wait long). Not while suspended, and only one retry pending.
     private func scheduleReconnect() {
         guard !isSuspended, listener != nil, retryTask == nil else { return }
-        let delay = retryDelay
+        let baseDelay = retryDelay
         retryDelay = min(retryDelay * 2, 10)
+        // ±30% jitter so multiple cameras dropping on the same HaLow blip don't retry in lockstep.
+        let delay = baseDelay * Double.random(in: 0.7...1.3)
         let backend = self.backend
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))

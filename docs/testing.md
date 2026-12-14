@@ -262,6 +262,7 @@ and appearances, about 1,500 renders, each with the alignment audit. Any render 
 ```sh
 cd Packages/CameraKit
 swift run dashboard-snapshot out.png W H "<page>" [mode]
+swift run dashboard-snapshot --batch jobs.jsonl   # or "-" for stdin: multiple renders in one process
 ```
 
 `CC_SNAPSHOT_BLACKMAGIC=<host>` connects to a real Blackmagic camera over HTTPS through the app's backend and renders

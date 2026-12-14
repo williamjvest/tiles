@@ -15,7 +15,7 @@ import os
 ///
 /// REC is a command, never optimistic, and absolute (`record(true)` only to a camera that says it isn't rolling).
 /// Everything unusual is logged (`com.toldwell.twcc`, category `arri`).
-public actor ArriCameraBackend: CameraBackend {
+public actor ArriCameraBackend: CameraBackend, LUTImportCapable {
     public nonisolated let updates: AsyncStream<CameraState>
     private nonisolated let continuation: AsyncStream<CameraState>.Continuation
 
@@ -26,6 +26,8 @@ public actor ArriCameraBackend: CameraBackend {
 
     /// Bits a second the background reads aim to stay under (the long poll's answers, or the fallback's polling).
     public var trafficBudget: Double = 64_000
+    /// TCP port for ARRI CAP (default 5055; overridable in tests).
+    public var capPort: UInt16 = ArriCAPClient.defaultPort
 
     private var reading: ArriReading?
     private var pending: [String: (value: ArriValue, since: Date)] = [:]
@@ -184,12 +186,30 @@ public actor ArriCameraBackend: CameraBackend {
         case .setFileFormat(let codec):
             if let index = reading.index(of: codec, in: .codec) { await change(.codec, to: index, prep: "MediaCodecPrep") }
         case .setLUT(let look):
-            if let index = reading.index(of: look, in: .look) { await write([.look: .number(Double(index))]) }
+            if let slot = reading.lookSlot(named: look) {
+                guard !reading.lockedWhileRolling else { break }
+                await writeNamed(["LookActiveSlot": .number(Double(slot))])
+            } else if let idx = reading.installedLookIndex(named: look), let cmdID = reading.lookLoadID {
+                guard !reading.lockedWhileRolling else { break }
+                let activeSlot = reading.snapshot.variables["LookActiveSlot"]?.value.number?.asInt ?? 0
+                var values: [String: ArriValue] = [
+                    "_ListIndex_Local": .number(Double(idx)),
+                    "LookActiveSlot": .number(Double(activeSlot)),
+                ]
+                if let ver = reading.snapshot.variables["FilesInstalledTableVersion"]?.value {
+                    values["FilesInstalledTableVersion"] = ver
+                }
+                await runID(cmdID, name: "LookLoad", values)
+                scheduleRefresh(after: 0.8)
+            } else if let index = reading.index(of: look, in: .look) {
+                await write([.look: .number(Double(index))])
+            }
         case .setDesqueeze(let ratio):
-            if let index = reading.index(of: ratio, in: .desqueeze) {
+            let wanted = ArriFormat.desqueezeLabel(ratio)
+            if let index = reading.index(of: wanted, in: .desqueeze, normalise: ArriFormat.desqueezeLabel) {
                 await write([.desqueeze: .number(Double(index))])
             } else if reading.variable(.desqueeze)?.isBool == true {
-                await write([.desqueeze: .bool(ratio.lowercased() != "off")])
+                await write([.desqueeze: .bool(wanted.lowercased() != "off")])
             }
         case .setColorBars(let on):
             if let sw = reading.switchBinding(.colorBars, onWords: ["bar", "on", "enabled"]) {
@@ -218,6 +238,58 @@ public actor ArriCameraBackend: CameraBackend {
             await play(command)
         case .setOutputFollows(let on, let output) where output == "Sdi2":
             await writeNamed(["SDI2IsSDI1Clone": .bool(on)])
+        case .setTimecodeFreeRun(let freeRun):
+            guard !reading.lockedWhileRolling else { break }
+            await write([.tcFreeRun: .bool(freeRun)])
+        case .setTimecodeMode(let mode):
+            guard !reading.lockedWhileRolling else { break }
+            if let index = reading.index(of: mode, in: .tcMode) {
+                await write([.tcMode: .number(Double(index))])
+            }
+        case .setTimecodeRegenSource(let source):
+            guard !reading.lockedWhileRolling else { break }
+            if let index = reading.index(of: source, in: .tcRegenSource) {
+                await write([.tcRegenSource: .number(Double(index))])
+            }
+        case .setTimecodeConnectorMode(let mode):
+            guard !reading.lockedWhileRolling else { break }
+            if let index = reading.index(of: mode, in: .tcConnectorMode) {
+                await write([.tcConnectorMode: .number(Double(index))])
+            }
+        case .setTimecodeDropFrame(let drop):
+            guard !reading.lockedWhileRolling else { break }
+            guard reading.snapshot.variables["TCCountModeDropIsPossible"]?.value.bool != false else { break }
+            await write([.tcDropFrame: .bool(drop)])
+        case .setTimecodeOffset(let frames):
+            guard !reading.lockedWhileRolling else { break }
+            await write([.tcOffset: .number(Double(frames))])
+        case .setTimecodeToCameraTime:
+            guard !reading.lockedWhileRolling, let cmdID = reading.tcSetToSystemTimeID else { break }
+            let now = Calendar.current.dateComponents([.hour, .minute, .second], from: Date())
+            let h = reading.snapshot.variables["SystemDateHours"]?.value.number ?? Double(now.hour ?? 0)
+            let m = reading.snapshot.variables["SystemDateMinutes"]?.value.number ?? Double(now.minute ?? 0)
+            let s = reading.snapshot.variables["SystemDateSeconds"]?.value.number ?? Double(now.second ?? 0)
+            await runID(cmdID, name: "TCSet", [
+                "SystemDateHours": .number(h),
+                "SystemDateMinutes": .number(m),
+                "SystemDateSeconds": .number(s),
+                "TimecodeFrames_Edit": .number(0),
+            ])
+            scheduleRefresh(after: 0.8)
+        case .setAudio(let channel, let setting):
+            if case .input(let label) = setting {
+                let varName = "AudioRec\(channel + 1)Input"
+                if let variable = reading.snapshot.variables[varName],
+                   let idx = variable.enumIndexes.first(where: {
+                       variable.selectable($0) && reading.catalog.label(variable: varName, index: $0) == label
+                   }) {
+                    await writeNamed([varName: .number(Double(idx))])
+                }
+            }
+        case .grabStill:
+            guard let cmdID = reading.stillCaptureID, reading.recording() != true else { break }
+            let ok = await runID(cmdID, name: "StillCapture", [:])
+            state.lastStill = StillGrab(saved: ok, message: ok ? nil : "Still capture failed")
         default:
             break  // Iris and focus: the Web Remote reads the lens, it doesn't drive it.
         }
@@ -239,8 +311,10 @@ public actor ArriCameraBackend: CameraBackend {
             return
         }
         let ids = reading.snapshot.commandIDs(named: prep)
-        // The page's own command for each, when the camera has it; else the first of that name.
-        let id = ids.first { ["_GnbMUFfSEeWK7Pu_oST6Ew", "_CAhSoFfSEeWK7Pu_oST6Ew"].contains($0) } ?? ids.first
+        // The page's own command for each (ALEXA Mini SUP 6.1.2 and Mini LF SUP 7.3), else the first of that name.
+        let knownPrepIDs = ["_GnbMUFfSEeWK7Pu_oST6Ew", "_CAhSoFfSEeWK7Pu_oST6Ew",
+                            "_RY6YVAtrEemrL6DFDoqFYw", "_b2g8cAtnEemrL6DFDoqFYw"]
+        let id = ids.first { knownPrepIDs.contains($0) } ?? ids.first
         let counted = reading.snapshot.variables["PrepareCommandResultCount"]?.value.number
         guard let id, await runID(id, name: prep, [twin: .number(Double(index))]) else {
             log.notice("\(prep, privacy: .public): not on this camera, \(name, privacy: .public) left as it is")
@@ -323,9 +397,9 @@ public actor ArriCameraBackend: CameraBackend {
         }
         let text = sent.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ")
         log.notice("→ \(text, privacy: .public)")
-        // A frame rate, sensor mode or codec moves other limits: read them all back once things settle. Without a
-        // working long poll, every write is read back. Anything the camera never confirms stops showing as pending.
-        let limits = [ArriField.fps, .sensorMode, .codec].compactMap { reading.fields[$0] }
+        // A frame rate, sensor mode, codec or TC mode moves other limits: read them all back once things settle.
+        // Without a working long poll, every write is read back. Anything the camera never confirms stops showing as pending.
+        let limits = [ArriField.fps, .sensorMode, .codec, .tcFreeRun, .tcMode].compactMap { reading.fields[$0] }
         if polling || body.keys.contains(where: limits.contains) {
             scheduleRefresh(after: polling ? 0.4 : 1.0)
         }
@@ -348,6 +422,16 @@ public actor ArriCameraBackend: CameraBackend {
             // it shows counts a write still on its way: off just after on was left, the camera's reading not having the
             // on yet, and zebra stayed on (camctl shakedown against the mock ALEXA, 2026-11-14).
             let current = pending[sw.variable]?.value ?? reading.snapshot.variables[sw.variable]?.value
+            if let sel = reading.exposureToolSelector(for: sw.variable, overlay: overlay) {
+                let activeTool = (pending[sel.variable]?.value ?? reading.snapshot.variables[sel.variable]?.value)?.number?.asInt
+                if on {
+                    values[sel.variable] = .number(Double(sel.target))
+                    values[sw.variable] = sw.on
+                } else if activeTool == sel.target, current.flatMap({ sw.isOn($0) }) != false {
+                    values[sw.variable] = sw.off
+                }
+                continue
+            }
             if !on, let current, sw.isOn(current) == false { continue }
             values[sw.variable] = on ? sw.on : sw.off
         }
@@ -372,9 +456,19 @@ public actor ArriCameraBackend: CameraBackend {
         state.recording.request = start ? .start : .stop
         state.recording.failure = nil
         yield()
+        // Wait for any in-flight EI/shutter/WB set.cgi to land before rolling so the camera doesn't ignore it mid-take.
+        await lastWrite?.value
         do {
             try await client.call(id)
         } catch {
+            // If the request timed out on our side after reaching the camera, re-read before calling it failed.
+            await fullRead()
+            if (state.recording.state == .recording) == start {
+                state.recording.request = nil
+                log.notice("REC \(start ? "start" : "stop", privacy: .public) confirmed after transport error")
+                yield()
+                return
+            }
             state.recording.request = nil
             state.recording.failure = RecordingControl.Failure.notSent
             log.error("rec: \(String(describing: error).prefix(160), privacy: .public)")
@@ -520,7 +614,16 @@ public actor ArriCameraBackend: CameraBackend {
         var values: [String: ArriValue] = [:]
         let tableField: ArriField = useB ? .clipTableB : .clipTableA
         if let name = reading.fields[tableField], let version = reading.snapshot.variables[name]?.value {
-            values["_TableVersion_Local"] = version
+            let isSUP7 = (reading.value(.model)?.number?.asInt == 3)
+                || ((reading.snapshot.variables["SystemSWMajor"]?.value.number?.asInt ?? 0) >= 7)
+            if isSUP7 {
+                // Mini LF SUP 7.3+: PlaybackMediumSelected_Local (1 = Card A, 2 = Card B) + ClipTableCardA/BVersion.
+                values["PlaybackMediumSelected_Local"] = .number(useB ? 2 : 1)
+                values[name] = version
+            } else {
+                // ALEXA Mini SUP 6.1.2: _TableVersion_Local only.
+                values["_TableVersion_Local"] = version
+            }
         }
         return await runID(commandID, name: "PlayBackPrepare", values)
     }
@@ -633,7 +736,8 @@ public actor ArriCameraBackend: CameraBackend {
                     let answer = absorb(update: data)
                     switch answer {
                     case .sessionExpired:
-                        // The camera has a new session; re-read all.cgi to get a fresh session id.
+                        // The camera has a new session; pause briefly (prevents spin-loops if a body omits "id") then re-read.
+                        try? await Task.sleep(for: .milliseconds(500))
                         await fullRead()
                     case .counterOnly:
                         // No fields in the answer (older camera firmware): read everything once.
@@ -822,7 +926,7 @@ public actor ArriCameraBackend: CameraBackend {
         let count = failures
         let why = String(describing: error).prefix(140)
         log.error("read failed (\(count, privacy: .public)): \(why, privacy: .public)")
-        if failures >= 2 {
+        if failures >= 3 {
             state.connection = .failed("ARRI: link went quiet")
             ActivityLog.shared.note(host, "ARRI link went quiet")
             yield()
@@ -855,12 +959,14 @@ public actor ArriCameraBackend: CameraBackend {
         next.recording = state.recording
         next.takeStartedAt = state.takeStartedAt
         next.model = state.model
+        next.lastStill = state.lastStill
         let wasIdle = state.recording.state == .idle
         shown.apply(to: &next, host: host)
         // A running timecode the camera sends in whole seconds (an ALEXA Mini) is anchored afresh by every rebuild,
         // and any variable moving rebuilds: the frames would keep snapping back to 00. While the clock already
         // counting is within a second ahead of what the camera says, it keeps counting.
-        if let old = state.timecode, let new = next.timecode, old.isRunning, new.isRunning, old.rate == new.rate {
+        if let old = state.timecode, let new = next.timecode, old.isRunning, new.isRunning,
+           old.rate == new.rate, old.isDropFrame == new.isDropFrame {
             let ahead = old.frames(at: now) - new.frames
             if ahead >= 0, ahead < new.rate { next.timecode = old }
         }
@@ -869,7 +975,11 @@ public actor ArriCameraBackend: CameraBackend {
         if isRecording && wasIdle { next.takeStartedAt = Date() }
         if !isRecording { next.takeStartedAt = nil }
         next.latencyMilliseconds = client?.latencyMilliseconds
+        let beforeAlerts = state.alerts
         state = next
+        for alert in state.alerts where !beforeAlerts.contains(alert) {
+            ActivityLog.shared.note(host, alert)
+        }
     }
 
     private func logResolution() {
@@ -888,6 +998,121 @@ public actor ArriCameraBackend: CameraBackend {
 
     private func yield() {
         continuation.yield(state)
+    }
+
+    // MARK: - LUTImportCapable (ARRI CAP 0x00F0 AddLookFile / 0x00F1 RenameLookFile / 0x00B1 LoadLookFile)
+
+    public nonisolated var acceptedFileExtensions: [String] { ["cube", "aml", "alf4"] }
+    public nonisolated var usesNamedLibrary: Bool { true }
+
+    /// Lists user-modifiable Look files installed on the camera (`LooksInstalledTable`).
+    /// Factory looks (e.g. `ARRI 709.AML`, where row[1] == false) are excluded from rename/overwrite lists.
+    public func lutSlots() async throws -> [LUTSlot] {
+        guard state.connection == .connected, let reading else { throw LUTImportError.notConnected }
+        if reading.snapshot.variables["CAPServerIsOn"]?.value.bool == false {
+            throw LUTImportError.notSupported("Enable CAP Server on the camera (MENU → System → Camera Access Protocol).")
+        }
+        return reading.installedLookEntries
+            .filter(\.userModifiable)
+            .enumerated()
+            .map { i, entry in LUTSlot(index: i + 1, name: entry.filename) }
+    }
+
+    /// Uploads a `.cube` (wrapped to ALF-2 `.aml`) or native `.aml` Look file via CAP (`0x00F0`), then loads it
+    /// (`0x00B1`) and refreshes Web Remote state.
+    public func importLUT(data: Data, name: String, slot: Int) async throws {
+        guard state.connection == .connected, let reading else { throw LUTImportError.notConnected }
+        guard !reading.lockedWhileRolling else { throw LUTImportError.busy }
+        if reading.snapshot.variables["CAPServerIsOn"]?.value.bool == false {
+            throw LUTImportError.notSupported("Enable CAP Server on the camera (MENU → System → Camera Access Protocol).")
+        }
+        let stem = Self.sanitizeLookStem(name)
+        guard !stem.isEmpty else { throw LUTImportError.invalidName }
+        if reading.installedLookEntries.contains(where: { !$0.userModifiable && $0.displayName.caseInsensitiveCompare(stem) == .orderedSame }) {
+            throw LUTImportError.other("Can't overwrite factory Look \"\(stem)\". Pick a different name.")
+        }
+
+        let isALF4Body: Bool = {
+            let model = (reading.modelText ?? "").uppercased()
+            if model.contains("35") || model.contains("265") { return true }
+            return reading.installedLookEntries.contains { $0.filename.lowercased().hasSuffix(".alf4") }
+        }()
+        let encoded: Data
+        do {
+            encoded = try ArriLookFile.encodeLook(data: data, sourceFilename: stem,
+                                                  format: isALF4Body ? .alf4 : .alf2)
+        } catch {
+            throw LUTImportError.other(error.localizedDescription)
+        }
+
+        // Pause update.cgi long-polling during the 217 KB CAP upload so it doesn't time out and fire all.cgi on HaLow.
+        updateTask?.cancel()
+        updateTask = nil
+        defer {
+            if state.connection == .connected || state.connection == .stale { startUpdates() }
+        }
+
+        let password = reading.snapshot.variables["CAPServerPassword"]?.value.string ?? "arri"
+        let cap = ArriCAPClient(host: host, port: capPort, password: password)
+        do {
+            try await cap.addLookFile(name: stem, data: encoded)
+            let loadCandidates = isALF4Body ? ["\(stem).alf4", "\(stem).ALF4"] : ["\(stem).AML", "\(stem).aml"]
+            var loaded = false
+            for candidate in loadCandidates {
+                if (try? await cap.loadLookFile(filename: candidate)) != nil { loaded = true; break }
+            }
+            if !loaded {
+                log.notice("Look \"\(stem, privacy: .public)\" uploaded via CAP, but LoadLookFile did not confirm")
+                ActivityLog.shared.note(host, "ARRI: uploaded Look \"\(stem)\" (select it from the Look tile)")
+            }
+        } catch let err as ArriCAPClient.Error {
+            throw mapCAPError(err)
+        } catch {
+            throw LUTImportError.other(error.localizedDescription)
+        }
+        await fullRead()
+    }
+
+    /// Renames an installed user Look file on the camera via CAP (`0x00F1` `RenameLookFile`).
+    public func renameLUT(from oldName: String, to newName: String) async throws {
+        guard state.connection == .connected, let reading else { throw LUTImportError.notConnected }
+        guard !reading.lockedWhileRolling else { throw LUTImportError.busy }
+        if reading.snapshot.variables["CAPServerIsOn"]?.value.bool == false {
+            throw LUTImportError.notSupported("Enable CAP Server on the camera (MENU → System → Camera Access Protocol).")
+        }
+        let stem = Self.sanitizeLookStem(newName)
+        guard !oldName.isEmpty, !stem.isEmpty else { throw LUTImportError.invalidName }
+        if reading.installedLookEntries.contains(where: { !$0.userModifiable && $0.displayName.caseInsensitiveCompare(stem) == .orderedSame }) {
+            throw LUTImportError.other("Can't rename onto factory Look \"\(stem)\". Pick a different name.")
+        }
+
+        let password = reading.snapshot.variables["CAPServerPassword"]?.value.string ?? "arri"
+        let cap = ArriCAPClient(host: host, port: capPort, password: password)
+        do {
+            try await cap.renameLookFile(from: oldName, to: stem)
+        } catch let err as ArriCAPClient.Error {
+            throw mapCAPError(err)
+        } catch {
+            throw LUTImportError.other(error.localizedDescription)
+        }
+        await fullRead()
+    }
+
+    private func mapCAPError(_ err: ArriCAPClient.Error) -> LUTImportError {
+        switch err {
+        case .timedOut: .timeout
+        case .authFailed: .other(err.localizedDescription)
+        case .status(let code, let cmd): .other(String(format: "Camera rejected CAP 0x%04X (status 0x%04X).", cmd, code))
+        default: .other(err.localizedDescription)
+        }
+    }
+
+    static func sanitizeLookStem(_ raw: String) -> String {
+        let stem = ArriCAPClient.stripLookExtension(raw)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " _-"))
+        let cleaned = String(stem.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(48))
     }
 }
 
@@ -912,6 +1137,9 @@ extension ArriEnumCatalog {
         let speeds = [512, 256, 128, 64, 32, 16, 8, 4, 2, 1].map { "REV_\($0)" } + ["PAUSE"]
             + [1, 2, 4, 8, 16, 32, 64, 128, 256, 512].map { "FWD_\($0)" }
         add("PlaybackSpeedEnum", type: "PlaybackSpeed", tokens: speeds, labels: speeds)
+        add("TCMode", type: "TCMode", tokens: ["REGEN", "PRESET", "JAMSYNC"], labels: ["Regen", "Preset", "Jam sync"])
+        add("TCRegenSource", type: "TCRegenSource", tokens: ["MEDIA", "LTC", "TC_EXT"], labels: ["Media", "LTC in", "EXT"])
+        add("TCConnectorMode", type: "TCConnectorMode", tokens: ["OFF", "TC_IN", "TC_OUT"], labels: ["Off", "TC In", "TC Out"])
         return catalog
     }
 }

@@ -951,6 +951,25 @@ struct SonyPlaybackBackendTests {
         #expect(written(.awb) == [[0x02, 0x00], [0x01, 0x00]])
     }
 
+    @Test("Slow shutter writes 0xD014 on/off and 0xD015 frame count", .timeLimit(.minutes(1)))
+    func slowShutterWrites() async throws {
+        let cam = FakePTPIPCamera()
+        try await cam.start()
+        defer { cam.stop() }
+
+        let backend = backendWithPlayback(cam: cam, port: cam.port)
+        let t = Task.detached { await backend.connect() }
+        defer { t.cancel() }
+        let _ = await collectUntil(backend: backend) { $0.connection == .connected && $0.recording.state != .unknown }
+
+        func written(_ code: SDIPropCode) -> [[UInt8]] { cam.propWrites.filter { $0.code == code.rawValue }.map { Array($0.data) } }
+        await backend.send(.setSlowShutter(true))
+        await backend.send(.setSlowShutterFrames(8))
+        await backend.send(.setSlowShutter(false))
+        #expect(written(.shutterSlow) == [[0x02], [0x01]])
+        #expect(written(.shutterSlowFrames) == [[8]])
+    }
+
     /// Camera Menu's buttons: Home and the rest through Camera Button Function (0xD309, the 0xD208 list), MENU held 1.5 s
     /// through the Multi one (0xD30A, the 0xD209 list), as key:0x1D and mkey:0x06:1.5 on a BURANO.
     /// A button the camera doesn't list isn't pressed.

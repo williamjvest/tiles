@@ -60,6 +60,17 @@ struct PowerAndMediaTests {
         #expect(full.mediaRemainingMinutes == 0)
         let none = state([prop(.mediaSlot1Status, .uint8, Data([0x02])), prop(.mediaSlot2Status, .uint8, Data([0x02]))])
         #expect(none.mediaRemainingMinutes == nil)
+        #expect(none.mediaSlots.isEmpty)
+
+        // Both slots present: both appear in mediaSlots with minutes remaining.
+        let both = state([prop(.mediaSlot1Status, .uint8, Data([0x01])), prop(.mediaSlot1Remaining, .uint32, u32(1800), enabled: .dispOnly),
+                          prop(.mediaSlot2Status, .uint8, Data([0x01])), prop(.mediaSlot2Remaining, .uint32, u32(7200), enabled: .dispOnly)])
+        #expect(both.mediaRemainingMinutes == 30)
+        #expect(both.mediaSlots == [
+            MediaSlot(label: "A", remainingMinutes: 30),
+            MediaSlot(label: "B", remainingMinutes: 120),
+        ])
+        #expect(bOnly.mediaSlots == [MediaSlot(label: "B", remainingMinutes: 60, isActive: true)])
     }
 
     @Test("Alerts: the camera's overheating and a card in trouble, none in the captures; an FX3's 0x04 slot isn't one")

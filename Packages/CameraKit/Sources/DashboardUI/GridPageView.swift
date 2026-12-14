@@ -134,6 +134,7 @@ public struct WidgetView: View {
             ToggleTile(camera: camera, title: "Proxy", output: camera.state.proxyStatus, choice: camera.state.proxyRecording,
                        command: { .setProxyRecording($0) }, tally: tally)
         case .ecs: ECSTile(camera: camera)
+        case .slowShutter: SlowShutterTile(camera: camera)
         case .focusDrive: LensDriveTile(camera: camera, zoom: false)
         case .zoomDrive: LensDriveTile(camera: camera, zoom: true)
         case .assignable: AssignableTile(camera: camera)
@@ -143,6 +144,7 @@ public struct WidgetView: View {
             ChoiceTile(camera: camera, caption: "Imager", choice: camera.state.imagerMode) { .setImagerMode($0) }
         case .afSettings: AFSettingsTile(camera: camera)
         case .clips: ClipsTile(camera: camera)
+        case .tcSettings: TimecodeSettingsTile(camera: camera)
         }
     }
 }

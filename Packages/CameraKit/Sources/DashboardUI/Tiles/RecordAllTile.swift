@@ -75,18 +75,27 @@ struct RecordAllTile: View {
             }
             .buttonStyle(.plain)
             .disabled(!canPress)
-            .accessibilityLabel("Record all")
+            .accessibilityLabel(anyRolling ? "Stop recording all" : "Record all")
             .accessibilityValue(accessibilityValue(for: all))
+            .accessibilityHint(anyRolling
+                ? "Stops every recording camera on this page"
+                : "Starts every idle camera on this page")
         }
     }
 
     private func accessibilityValue(for cameras: [CameraController]) -> String {
         cameras.map { cam in
             let state: String
-            switch cam.state.recording.state {
-            case .recording: state = "rolling"
-            case .idle: state = "idle"
-            case .unknown: state = "unknown"
+            if !cam.state.connection.isControllable {
+                state = "offline"
+            } else if cam.state.recording.failure != nil {
+                state = "failed"
+            } else {
+                switch cam.state.recording.state {
+                case .recording: state = "rolling"
+                case .idle: state = "idle"
+                case .unknown: state = "unknown"
+                }
             }
             return "\(cam.slot.label) \(state)"
         }.joined(separator: ", ")
@@ -100,15 +109,30 @@ private struct CameraStateDot: View {
     let diameter: CGFloat
 
     var body: some View {
+        let online = camera.state.connection.isControllable
         let rec = camera.state.recording
-        let ringColor: Color = switch rec.state {
-        case .recording: Theme.recording
-        case .idle:      Theme.timecode
-        case .unknown:   Theme.secondaryText
+        let failed = online && rec.failure != nil
+        let ringColor: Color = if !online {
+            Theme.secondaryText
+        } else if failed {
+            Theme.legible(.orange)
+        } else {
+            switch rec.state {
+            case .recording: Theme.recording
+            case .idle:      Theme.timecode
+            case .unknown:   Theme.secondaryText
+            }
+        }
+        let fillColor: Color = if failed {
+            Color.orange.opacity(0.25)
+        } else if online && rec.state == .recording {
+            Theme.recording.opacity(0.25)
+        } else {
+            .clear
         }
         ZStack {
             Circle()
-                .fill(rec.state == .recording ? Theme.recording.opacity(0.25) : .clear)
+                .fill(fillColor)
                 .frame(width: diameter, height: diameter)
             Circle()
                 .strokeBorder(ringColor, lineWidth: max(1.5, diameter * 0.1))
@@ -117,9 +141,9 @@ private struct CameraStateDot: View {
                 .font(.system(size: diameter * 0.5, weight: .bold))
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
-                .foregroundStyle(Theme.legible(camera.slot.tint))
+                .foregroundStyle(online ? Theme.legible(camera.slot.tint) : Theme.secondaryText)
                 .frame(width: diameter * 0.7)
         }
-        .opacity(rec.request != nil ? 0.5 : 1)
+        .opacity(!online ? 0.45 : rec.request != nil ? 0.5 : 1)
     }
 }

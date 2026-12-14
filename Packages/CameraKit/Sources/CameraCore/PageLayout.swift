@@ -68,15 +68,17 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable {
     /// What a VENICE's frame line sets A and B show of its user frame lines: a tap steps on as the camera's own User
     /// Frame Disp. button does, a long press picks one. Add Tile only.
     case userFrameA, userFrameB
-    /// An FX6's: its shooting mode, the LUT baked into the recording, proxy recording, ECS, the focus and zoom driven
-    /// from the tile, and its assignable buttons (docs/fx6-controls.md). Add Tile only.
-    case shootingMode, recordedLUT, proxy, ecs, focusDrive, zoomDrive, assignable
+    /// An FX6's: its shooting mode, the LUT baked into the recording, proxy recording, ECS, slow shutter,
+    /// the focus and zoom driven from the tile, and its assignable buttons (docs/fx6-controls.md). Add Tile only.
+    case shootingMode, recordedLUT, proxy, ecs, slowShutter, focusDrive, zoomDrive, assignable
     /// A Sony body's SteadyShot and an FX5's Imager Mode (docs/fx5-controls.md). Add Tile only.
     case steadyShot, imagerMode
     /// A Sony body's autofocus settings, in a window (`AFSettingsView`). Add Tile only.
     case afSettings
     /// The camera's clips, in a window that plays the one picked (`ClipListView`). Add Tile only.
     case clips
+    /// Timecode settings, in a window (`TimecodeSettingsView`, ALEXA Mini). Add Tile only.
+    case tcSettings
 
     public var title: String {
         switch self {
@@ -141,6 +143,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable {
         case .recordedLUT: "Recorded LUT"
         case .proxy: "Proxy"
         case .ecs: "ECS"
+        case .slowShutter: "Slow Shutter"
         case .focusDrive: "Focus"
         case .zoomDrive: "Zoom"
         case .assignable: "Assignable"
@@ -148,6 +151,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable {
         case .imagerMode: "Imager Mode"
         case .afSettings: "AF Settings"
         case .clips: "Clips"
+        case .tcSettings: "Timecode Settings"
         }
     }
 
@@ -283,10 +287,10 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable {
         case .assignable:   TileSpec(min: (1,1), def: (1,2))
         // steadyShot, imagerMode: caption + a value picker, as the ND mode's
         case .steadyShot, .imagerMode: TileSpec(min: (1,1), def: (2,2))
-        // afSettings, clips: a button that opens its window, as Assignable's
-        case .afSettings, .clips: TileSpec(min: (1,1), def: (1,2))
-        // ecs: caption, the frequency and its − +; focus, zoom: two hold buttons either side of where it is
-        case .ecs:          TileSpec(min: (1,2), def: (2,2))
+        // afSettings, clips, tcSettings: a button that opens its window, as Assignable's
+        case .afSettings, .clips, .tcSettings: TileSpec(min: (1,1), def: (1,2))
+        // ecs, slowShutter: caption, value and On/Off header toggle; focus, zoom: two hold buttons either side of where it is
+        case .ecs, .slowShutter: TileSpec(min: (1,2), def: (2,2))
         case .focusDrive, .zoomDrive: TileSpec(min: (2,2), def: (2,2))
         }
     }
@@ -1178,6 +1182,7 @@ extension CameraState {
         case .recordedLUT: recordedLUT != nil
         case .proxy: proxyRecording != nil
         case .ecs: ecs != nil
+        case .slowShutter: slowShutter != nil
         case .focusDrive: focusDrive != nil
         case .zoomDrive: zoomDrive != nil
         case .assignable: !assignableButtons.isEmpty
@@ -1185,6 +1190,7 @@ extension CameraState {
         case .imagerMode: imagerMode != nil
         case .afSettings: hasAFSettings
         case .clips: playback?.capabilities.goToClip == true
+        case .tcSettings: timecodeSettings?.isEmpty == false
         }
     }
 }

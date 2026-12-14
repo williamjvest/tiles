@@ -113,12 +113,20 @@ Every camera carries a full `fields` dict, one entry per control.
 | `recordedLUT` | choice Bool | The LUT baked into the recording (an FX6's LUT for internal rec); not settable during a take. `look` never reaches it |
 | `proxy` | choice Bool | Proxy recording (FX6); not settable during a take |
 | `ecs` | choice Bool | Extended Clear Scan on/off (FX6). `{"step": "ecsFrequency", "by": 1}` steps its frequency up a notch, `-1` down, while it's on (the camera's own steps: there's no frequency to set) |
+| `slowShutter` | choice Bool | Slow shutter (SLS) on/off (Sony PTP `0xD014`, FX6/BURANO/FX5/FX3) |
+| `slowShutterFrames` | choice Int | Slow shutter accumulated frames, e.g. `2`–`64` (`0` when unset; Sony PTP `0xD015`) |
 | `irisAuto` | choice Bool | The camera sets the iris itself; `iris` is read-only meanwhile (FX6) |
 | `ndAuto` | choice Bool | The camera sets the ND density itself, which is read-only meanwhile (FX6) |
 | `isoAuto` | choice Bool | The camera sets the gain itself (AGC): `iso`, or `gain` in Custom, shows what it picked and is read-only meanwhile (FX6) |
 | `imageFlip` | choice Bool | |
 | `clipFlag` | choice String | `"none"` | `"ok"` | `"ng"` | `"keep"` |
 | `timecodeDuration` | choice Bool | `true` while the camera's timecode display shows the take's duration, `false` for timecode (VENICE) |
+| `tcFreeRun` | choice Bool | `true` for Free Run, `false` for Rec Run (ALEXA Mini; locked while rolling) |
+| `tcMode` | choice String | `"Regen"`, `"Preset"` or `"Jam sync"` (ALEXA Mini; locked while rolling) |
+| `tcRegenSource` | choice String | `"Media"`, `"LTC in"` or `"EXT"` (ALEXA Mini; locked while rolling) |
+| `tcConnectorMode` | choice String | `"Off"`, `"TC In"` or `"TC Out"` (ALEXA Mini; locked while rolling) |
+| `tcDropFrame` | choice Bool | Drop-frame counting (`;`), writable only at 29.97 / 59.94 fps (ALEXA Mini; locked while rolling) |
+| `tcOffset` | choice Int | Timecode offset in frames, −20 to +20 (ALEXA Mini; locked while rolling) |
 | `playbackMode` | choice String | `"live"` or `"review"`: the live picture or recorded clips, on a camera that has to be put into playback first (its Live \| Review switch). `review` plays the last take straight away. Not into `review` while recording |
 | `playing` | choice Bool | Playing a clip. `set` plays or pauses, `toggle` flips. Only on a camera that says whether it's playing (not the FX3); writable where it takes the clip commands (on a camera with `playbackMode`, in review) |
 
@@ -141,8 +149,8 @@ body (10 is the lens's), only where it's set to a function the app has checked o
 Rec Review), never one set to Last Clip Del.; otherwise `rejected` with what it's set to. `"press": "autofocus"` is
 the Autofocus tile's push: a Blackmagic camera's one-shot, an FX5's Push AF, held a moment and let go. Only while focus
 is manual: with `focusMode` on AF it's `rejected` ("autofocus is on"), as on a camera with no push. All three answer
-`accepted`. `{"press": "still"}` is the Grab Still tile: a still to the camera's own card, on a camera that takes one
-over the network (a Blackmagic camera); `rejected` ("no still capture on this camera") elsewhere. `accepted` says it
+`accepted`. `{"press": "still"}` is the Grab Still tile: a still to the camera's own card or USB stick, on a camera that takes one
+over the network (Blackmagic, ARRI); `rejected` ("no still capture on this camera") elsewhere. `{"press": "tcSync"}` sets timecode to the camera's system clock on ARRI cameras (`TCSet`, locked while rolling). `accepted` says it
 was sent; whether the camera saved it shows in the camera's state as `canGrabStill` and `lastStill`.
 
 `canGrabStill` is `true` on a camera that supports still capture while connected; absent when it doesn't. `lastStill`

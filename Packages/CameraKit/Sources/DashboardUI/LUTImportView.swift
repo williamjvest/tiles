@@ -8,6 +8,10 @@ extension UTType {
     /// `.cube` LUT files. Apple doesn't define a type, so this is the dynamic type for the extension: it needs no
     /// Info.plist declaration (an `exportedAs:` type does, and without one matches nothing).
     static let cube = UTType(filenameExtension: "cube", conformingTo: .data) ?? .data
+    /// ARRI Look File 2 (`.aml`) binary look files.
+    static let aml = UTType(filenameExtension: "aml", conformingTo: .data) ?? .data
+    /// ARRI Look File 4 (`.alf4`) binary look files (ALEXA 35 / ALEXA 265).
+    static let alf4 = UTType(filenameExtension: "alf4", conformingTo: .data) ?? .data
 }
 
 // MARK: - LUT import flow
@@ -38,6 +42,12 @@ struct LUTImportView: View {
     // Overwrite confirmation
     @State private var showOverwriteAlert = false
 
+    // Rename state (named-library cameras such as ARRI)
+    @State private var renamingLook: String?
+    @State private var renameText: String = ""
+    @State private var renameBusy = false
+    @State private var renameError: String?
+
     // Import state
     enum ImportState: Equatable {
         case idle
@@ -50,6 +60,13 @@ struct LUTImportView: View {
     @State private var loadedInto = ""
 
     private var importer: (any LUTImportCapable)? { camera.lutImporter }
+    private var usesNamedLibrary: Bool { importer?.usesNamedLibrary == true }
+    private var acceptedExtensions: [String] { importer?.acceptedFileExtensions ?? ["cube"] }
+    private var filePickerLabel: String {
+        if acceptedExtensions.contains("alf4") { return "Choose .cube, .aml or .alf4 File…" }
+        if acceptedExtensions.contains("aml") { return "Choose .cube or .aml File…" }
+        return "Choose .cube File…"
+    }
 
     // Why import is unavailable, if it is.
     private var disabledReason: String? {
@@ -91,7 +108,7 @@ struct LUTImportView: View {
                         Button {
                             showFilePicker = true
                         } label: {
-                            Label("Choose .cube File…", systemImage: "square.and.arrow.down")
+                            Label(filePickerLabel, systemImage: "square.and.arrow.down")
                         }
                         .disabled(disabledReason != nil)
                     }
@@ -101,11 +118,17 @@ struct LUTImportView: View {
                             .foregroundStyle(Theme.sheet.secondaryText)
                     }
                 } header: {
-                    Text("LUT File")
+                    Text(usesNamedLibrary ? "Upload Look File" : "LUT File")
+                } footer: {
+                    if usesNamedLibrary && disabledReason == nil {
+                        Text("Uploads a .cube (auto-converted to ALF-2 .aml or ALF-4 .alf4 for this body) or native ARRI Look file via CAP.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.sheet.secondaryText)
+                    }
                 }
 
-                // ── Slot chooser ──────────────────────────────────────────────
-                if pickedURL != nil {
+                // ── Slot chooser (numbered slots on Sony/VENICE) ──────────────
+                if pickedURL != nil && !usesNamedLibrary {
                     Section {
                         if slotsLoaded {
                             Picker("Slot", selection: $selectedSlot) {
@@ -169,9 +192,52 @@ struct LUTImportView: View {
                 case .idle:
                     EmptyView()
                 }
+
+                // ── Installed Looks (named-library cameras such as ARRI: rename) ─
+                if usesNamedLibrary {
+                    Section {
+                        if slotsLoaded {
+                            let named = slots.compactMap(\.name)
+                            if named.isEmpty {
+                                Text("No custom Looks installed on the camera.")
+                                    .foregroundStyle(Theme.sheet.secondaryText)
+                            } else {
+                                ForEach(named, id: \.self) { filename in
+                                    HStack {
+                                        Text(displayLookStem(filename))
+                                            .foregroundStyle(Theme.sheet.text)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Button("Rename") {
+                                            renamingLook = filename
+                                            renameText = displayLookStem(filename)
+                                            renameError = nil
+                                        }
+                                        .disabled(disabledReason != nil || renameBusy || importState == .uploading)
+                                    }
+                                }
+                            }
+                        } else if let slotsError {
+                            Label(slotsError, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.recording)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Try Again") { Task { await loadSlots() } }
+                        } else {
+                            ProgressView("Loading installed Looks…")
+                                .foregroundStyle(Theme.sheet.secondaryText)
+                        }
+                        if let renameError {
+                            Label(renameError, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.recording)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } header: {
+                        Text("Installed Looks")
+                    }
+                }
             }
             .formStyle(.grouped)
-            .navigationTitle("Load LUT onto Camera")
+            .navigationTitle(usesNamedLibrary ? "Look Files" : "Load LUT onto Camera")
             .toolbar {
                 if importState == .success {
                     ToolbarItem(placement: .confirmationAction) {
@@ -191,10 +257,22 @@ struct LUTImportView: View {
             }
             .fileImporter(
                 isPresented: $showFilePicker,
-                allowedContentTypes: [.cube, .data],
+                allowedContentTypes: acceptedExtensions.contains("alf4") ? [.cube, .aml, .alf4, .data]
+                    : (acceptedExtensions.contains("aml") ? [.cube, .aml, .data] : [.cube, .data]),
                 allowsMultipleSelection: false
             ) { result in
                 handleFilePicked(result)
+            }
+            .alert("Rename Look", isPresented: Binding(get: { renamingLook != nil }, set: { if !$0 { renamingLook = nil } })) {
+                TextField("New look name", text: $renameText)
+                    .autocorrectionDisabled()
+                Button("Rename") { performRename() }
+                    .disabled(renameText.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel", role: .cancel) { renamingLook = nil }
+            } message: {
+                if let current = renamingLook {
+                    Text("Rename \"\(displayLookStem(current))\" on the camera.")
+                }
             }
             .alert(overwriteSlotName.map { "Overwrite \"\($0)\"?" } ?? "Overwrite slot?",
                    isPresented: $showOverwriteAlert) {
@@ -222,18 +300,23 @@ struct LUTImportView: View {
     private var canImport: Bool {
         pickedData != nil
             && !displayName.trimmingCharacters(in: .whitespaces).isEmpty
-            && slotsLoaded && !slots.isEmpty
+            && slotsLoaded && (usesNamedLibrary || !slots.isEmpty)
             && importState != .uploading
             && importState != .success
             && disabledReason == nil
     }
 
     private var slotLabel: String {
-        slots.first(where: { $0.index == selectedSlot })?.label ?? "User\(selectedSlot)"
+        usesNamedLibrary ? displayName.trimmingCharacters(in: .whitespaces)
+            : (slots.first(where: { $0.index == selectedSlot })?.label ?? "User\(selectedSlot)")
     }
 
     private var overwriteSlotName: String? {
-        slots.first(where: { $0.index == selectedSlot })?.name
+        if usesNamedLibrary {
+            let wanted = displayLookStem(sanitizeName(displayName)).lowercased()
+            return slots.compactMap(\.name).first { displayLookStem($0).lowercased() == wanted }
+        }
+        return slots.first(where: { $0.index == selectedSlot })?.name
     }
 
     // MARK: - Actions
@@ -243,8 +326,10 @@ struct LUTImportView: View {
         case .success(let urls):
             guard let url = urls.first else { return }
             // Validate extension.
-            guard url.pathExtension.lowercased() == "cube" else {
-                importState = .failure("Only .cube files are supported.")
+            let ext = url.pathExtension.lowercased()
+            guard acceptedExtensions.contains(ext) else {
+                let allowed = acceptedExtensions.map { ".\($0)" }.joined(separator: " and ")
+                importState = .failure("Only \(allowed) files are supported.")
                 return
             }
             // Picked files are security-scoped; a file the app can already read returns false here and is still fine.
@@ -276,7 +361,7 @@ struct LUTImportView: View {
         guard let data = pickedData, let imp = importer else { return }
         let name = displayName.trimmingCharacters(in: .whitespaces)
         let slot = selectedSlot
-        let label = slotLabel
+        let label = usesNamedLibrary ? "camera Look library (\(name))" : slotLabel
         importState = .uploading
         Task {
             do {
@@ -291,6 +376,31 @@ struct LUTImportView: View {
                 importState = .failure(error.localizedDescription)
             }
         }
+    }
+
+    private func performRename() {
+        guard let oldFilename = renamingLook, let imp = importer else { return }
+        let newName = sanitizeName(renameText)
+        renamingLook = nil
+        guard !newName.isEmpty else { return }
+        renameBusy = true
+        renameError = nil
+        Task {
+            defer { renameBusy = false }
+            do {
+                try await imp.renameLUT(from: oldFilename, to: newName)
+                await loadSlots()
+            } catch let err as LUTImportError {
+                renameError = err.errorDescription ?? "Rename failed."
+            } catch {
+                renameError = error.localizedDescription
+            }
+        }
+    }
+
+    private func displayLookStem(_ filename: String) -> String {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return ["aml", "alf", "alf4", "cube"].contains(ext) ? (filename as NSString).deletingPathExtension : filename
     }
 
     private func loadSlots() async {

@@ -88,6 +88,93 @@ struct BlackmagicRESTBackendTests {
         #expect(moved.powerSource == nil && moved.batteryPercent == 64)
     }
 
+    @Test("Dual Blackmagic disks map into mediaSlots with active slot highlighted")
+    func dualWorkingSetDisks() {
+        var payload = BlackmagicRESTStateMapper.InitialPayload()
+        payload.workingset = WorkingSetResponse(workingset: [
+            WorkingSetEntry(index: 0, activeDisk: false, remainingRecordTime: 2400),
+            WorkingSetEntry(index: 1, activeDisk: true, remainingRecordTime: 5400),
+            nil,
+        ])
+        var state = BlackmagicRESTStateMapper.buildInitialState(from: payload)
+        #expect(state.mediaRemainingMinutes == 90)
+        #expect(state.mediaSlots == [
+            MediaSlot(label: "1", remainingMinutes: 40, isActive: false, isRecording: false),
+            MediaSlot(label: "2", remainingMinutes: 90, isActive: true, isRecording: false),
+        ])
+
+        BlackmagicRESTStateMapper.applyEvent(
+            property: "/media/workingset",
+            value: ["workingset": [
+                ["index": 0, "activeDisk": true, "remainingRecordTime": 1800],
+                NSNull(),
+                ["index": 2, "activeDisk": false, "remainingRecordTime": 7200],
+            ]],
+            to: &state
+        )
+        #expect(state.mediaRemainingMinutes == 30)
+        #expect(state.mediaSlots == [
+            MediaSlot(label: "1", remainingMinutes: 30, isActive: true, isRecording: false),
+            MediaSlot(label: "3", remainingMinutes: 120, isActive: false, isRecording: false),
+        ])
+    }
+
+    @Test("Battery statusFlags feed CameraState.alerts and clear when healthy, charging, or on DC")
+    func batteryStatusFlagsAlerts() {
+        var initial = BlackmagicRESTStateMapper.InitialPayload()
+        initial.power = PowerResponse(
+            source: "Battery",
+            milliVolt: 11200,
+            batteries: [.init(milliVolt: 11200, chargeRemainingPercent: 4,
+                              statusFlags: ["Battery Is Present", "Battery Is Connected",
+                                            "Battery Percentage Is Low", "Battery Is Critically Low"])]
+        )
+        var state = BlackmagicRESTStateMapper.buildInitialState(from: initial)
+        #expect(state.alerts == ["Battery critical"], "critical takes precedence over low")
+
+        // Partial power update without batteries preserves existing alerts.
+        BlackmagicRESTStateMapper.applyEvent(property: "/camera/power", value: ["milliVolt": 11100], to: &state)
+        #expect(state.alerts == ["Battery critical"])
+
+        // Low percentage or low voltage alone -> single "Low battery" alert.
+        BlackmagicRESTStateMapper.applyEvent(
+            property: "/camera/power",
+            value: ["batteries": [["chargeRemainingPercent": 12,
+                                   "statusFlags": ["Battery Is Present", "Battery Percentage Is Low", "Battery Voltage Is Low"]]],
+                    "source": "Battery"],
+            to: &state
+        )
+        #expect(state.alerts == ["Low battery"])
+
+        // Actively charging suppresses low/critical battery alerts.
+        BlackmagicRESTStateMapper.applyEvent(
+            property: "/camera/power",
+            value: ["batteries": [["chargeRemainingPercent": 4,
+                                   "statusFlags": ["Battery Is Present", "Battery Is Charging", "Battery Is Critically Low"]]],
+                    "source": "AC"],
+            to: &state
+        )
+        #expect(state.alerts.isEmpty)
+
+        // Normal connected battery clears alerts; switching to DC (empty batteries array) also clears alerts.
+        BlackmagicRESTStateMapper.applyEvent(
+            property: "/camera/power",
+            value: ["batteries": [["chargeRemainingPercent": 10, "statusFlags": ["Battery Voltage Is Low"]]]],
+            to: &state
+        )
+        #expect(state.alerts == ["Low battery"])
+        BlackmagicRESTStateMapper.applyEvent(property: "/camera/power", value: ["batteries": [], "source": "AC"], to: &state)
+        #expect(state.alerts.isEmpty)
+
+        BlackmagicRESTStateMapper.applyEvent(
+            property: "/camera/power",
+            value: ["batteries": [["chargeRemainingPercent": 80, "statusFlags": ["Battery Is Present", "Battery Is Connected"]]],
+                    "source": "Battery"],
+            to: &state
+        )
+        #expect(state.alerts.isEmpty)
+    }
+
     /// The shutter takes a set while the camera's auto exposure drives it, which the camera turns down.
     @Test("Shutter read-only while auto exposure drives it, as the iris is")
     func shutterUnderAutoExposure() throws {
@@ -122,6 +209,7 @@ struct BlackmagicRESTBackendTests {
         #expect(state?.whiteBalance?.kelvin.value == 5600.0)
         #expect(state?.batteryPercent == 85 && state?.batteryVolts == 13.6)
         #expect(state?.mediaRemainingMinutes == 60)   // the active disk, past the working set's nulls
+        #expect(state?.mediaSlots == [MediaSlot(label: "1", remainingMinutes: 60, isActive: true)])
         #expect(state?.recording.state == .idle)
         #expect(state?.model == "PYXIS 12K")
         // Format: labels as the camera's menu writes them, choices from the current recording area.

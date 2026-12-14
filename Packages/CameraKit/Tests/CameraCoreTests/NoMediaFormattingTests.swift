@@ -10,10 +10,11 @@ import Testing
 struct NoMediaFormattingTests {
     /// What a format, erase or initialize command for media looks like in code or a comment.
     static let forbidden = [
-        #"(?i)\bformat(ting|s)?\s+(the\s+|a\s+)?(media|card|cards|slot|slots|disk|disks|drive|drives|storage|sd|ssd|axs|cfexpress)\b"#,
-        #"(?i)\b(media|card|slot|disk|drive|storage)\s+format(ting)?\b"#,
-        #"(?i)do_?format|format_?media|media_?format|format_?card|format_?slot"#,
-        #"(?i)(erase|initiali[sz]e)_?(the_?)?(media|card|slot|disk|drive|storage)"#,
+        #"(?i)\bformat(ting|s)?\s+(the\s+|a\s+)?(media|medium|card|cards|slot|slots|disk|disks|drive|drives|storage|sd|ssd|axs|cfexpress)\b"#,
+        #"(?i)\b(media|medium|card|slot|disk|drive|storage)\s+format(ting)?\b"#,
+        #"(?i)do_?format|format_?media|media_?format|format_?card|card_?format|format_?slot"#,
+        #"(?i)(erase|initiali[sz]e)_?(the_?)?(media|medium|card|slot|disk|drive|storage)"#,
+        #"(?i)(media|medium|card)_?erase"#,
         #"(?i)storage\.(drive|media)\.format|format\.request"#,
     ]
 

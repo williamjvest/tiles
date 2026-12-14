@@ -24,6 +24,7 @@ for the next clip's name and the media remaining, after one 6 s test take.
 | Shutter angle | `0xD00E` | 180° | ✓ | 19 values 5.6°–360°. Display-only in speed mode. |
 | Shutter on/off (speed mode) | `0xD00F` | Off | ✓ fixed | As the BURANO, except that while it's off the FX6 empties `0xD016`'s Set list and keeps the 15 speeds only in its Get/Set list. So the tile offered only Off, and a picked speed was refused as unknown. The speeds now come from the Get/Set list while it's off; picking 1/50 turned it on at 1/50. Left Off, as found. |
 | Shutter speed | `0xD016` value, `0xD017` exposure | 1/250, 1/48 | ✓ | 15 values 1/24–1/8000. `0xD016` is the speed mode's, kept in angle mode. |
+| Slow shutter | `0xD014` on/off, `0xD015` frames | Off | built, untried | 0x01 OFF / 0x02 ON (`0xD014`) and frames 2–8 (`0xD015`, 16–64 where listed). Slow Shutter tile (Add Tile); the Shutter tile shows "SLS N fr" while it's on. |
 | ND on/off | `0xD018` | On | ✓ | Clear turns it off. |
 | ND density | `0xD14F` | 0.6 | ✓ | ND Filter Unit `0xD14E` is optical density, as the camera shows it. VARIABLE: Clear and 0.60–2.10 every 0.05, settable (0.6 → 0.9 → Clear → 0.6). PRESET: display-only. The transmittance `0xD01B` is enabled too, unlike the BURANO's. |
 | ND PRESET/VARIABLE | `0xD073` | VARIABLE | ✓ | 0x01 PRESET, 0x02 VARIABLE; no STEP. Settable over the network whatever the body switch says; PRESET and back. |
@@ -77,6 +78,6 @@ Base sensitivity in dB, Gain Base Sensitivity `0xD021` (0x01 High, 0x02 Low): en
 found), disabled in the ISO modes, where Gain Base ISO Sensitivity `0xD020` is the base. The Gain tile's Base switch
 (Low | High); read from the camera's Custom fixtures, the write not yet tried on the camera.
 
-**Still not in Tiles** (the FX6 offers them): slow shutter (`0xD014`/`0xD015`), touch focus (`0xD2E4`, no picture to touch), and scene files
+**Still not in Tiles** (the FX6 offers them): touch focus (`0xD2E4`, no picture to touch), and scene files
 (`0xE0E6`, `0xE101`/`0xE102`, refused by the tools). The FX6's own tiles are read only for an FX6: a BURANO lists
 several of the same codes, unchecked.

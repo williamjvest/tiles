@@ -1,4 +1,5 @@
 import type { CompanionActionDefinitions, CompanionActionEvent } from '@companion-module/base'
+import { recordAllCommands } from './state.js'
 import type { TwccState } from './state.js'
 import type { Target, CommandMessage, AppMessage, FieldName, PlaybackCommand, DriveMotor } from './protocol.js'
 import { isChoiceField } from './protocol.js'
@@ -123,8 +124,11 @@ export const BOOL_FIELDS: FieldName[] = [
 	'irisAuto',
 	'ndAuto',
 	'isoAuto',
-	// A Sony's AF Assist
+	// A Sony's AF Assist and Slow Shutter; ALEXA Mini timecode flags
 	'afAssist',
+	'slowShutter',
+	'tcFreeRun',
+	'tcDropFrame',
 ]
 
 export const CURRENT_PAGE_ID = '__currentPage__'
@@ -193,11 +197,17 @@ function fieldChoices() {
 		// An FX5's
 		{ id: 'steadyShot', label: 'SteadyShot' },
 		{ id: 'imagerMode', label: 'Imager Mode' },
-		// A Sony's autofocus settings
+		// A Sony's autofocus settings & Slow Shutter
 		{ id: 'subjectRecognition', label: 'Subject Recognition AF' },
 		{ id: 'focusArea', label: 'Focus Area' },
 		{ id: 'afTransitionSpeed', label: 'AF Transition Speed (1–7)' },
 		{ id: 'afSubjectShift', label: 'AF Subject Shift Sensitivity (1–5)' },
+		{ id: 'slowShutterFrames', label: 'Slow Shutter Frames' },
+		// ALEXA Mini timecode settings
+		{ id: 'tcMode', label: 'TC Mode' },
+		{ id: 'tcRegenSource', label: 'TC Regen Source' },
+		{ id: 'tcConnectorMode', label: 'TC Connector Mode' },
+		{ id: 'tcOffset', label: 'TC Offset' },
 	]
 }
 
@@ -227,6 +237,9 @@ export const BOOL_FIELD_LABELS: Record<string, string> = {
 	ndAuto: 'ND Auto',
 	isoAuto: 'ISO Auto',
 	afAssist: 'AF Assist',
+	slowShutter: 'Slow Shutter',
+	tcFreeRun: 'TC Free Run',
+	tcDropFrame: 'TC Drop Frame',
 }
 
 function boolFieldChoices() {
@@ -275,6 +288,23 @@ export function buildActions(
 			callback: (action: CompanionActionEvent) => {
 				// toggle: server resolves from confirmed state; unknown → rejected (logged, not retried)
 				send({ type: 'command', target: buildTarget(asText(action.options.camera)), command: { toggle: 'record' } })
+			},
+		},
+
+		record_all: {
+			name: 'REC — Record All (Current Page)',
+			description:
+				"Mirrors Tiles' Record All tile: stops every rolling camera on the current page if any is rolling, otherwise starts every idle one. Offline cameras are skipped.",
+			options: [],
+			callback: () => {
+				for (const cmd of recordAllCommands(state)) {
+					send({
+						type: 'command',
+						target: { cameraID: cmd.cameraID },
+						link: false,
+						command: { set: 'record', value: cmd.value },
+					})
+				}
 			},
 		},
 

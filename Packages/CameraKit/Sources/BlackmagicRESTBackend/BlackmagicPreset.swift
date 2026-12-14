@@ -296,7 +296,7 @@ struct PresetSettings: Equatable {
     /// The camera's de-squeeze steps in its menu's order (the URSA Cine manual's table; the PYXIS manual lists none).
     /// Each checked on a PYXIS 12K by its stream's picture, which is de-squeezed: a 3:2 recording area fills the
     /// 1080p frame's width and 1920 / (1.528 × the factor) of its height.
-    static let desqueezeFactors = ["None", "1.33x", "1.5x", "1.6x", "1.66x", "1.8x", "2.0x"]
+    static let desqueezeFactors = ["Off", "1.33x", "1.5x", "1.6x", "1.66x", "1.8x", "2.0x"]
 
     /// What an output's status text shows, as the preset numbers it: checked on the camera's menu, SDI's 3 and 4 and
     /// the LCD's 1 and 2 (PYXIS 12K, Camera 10.3.1).
@@ -408,7 +408,8 @@ extension PresetFile {
     }
 
     mutating func setDesqueeze(_ factor: String) throws {
-        guard let index = PresetSettings.desqueezeFactors.firstIndex(of: factor) else { throw PresetError.unexpected }
+        let normalized = factor.caseInsensitiveCompare("None") == .orderedSame ? "Off" : factor
+        guard let index = PresetSettings.desqueezeFactors.firstIndex(of: normalized) else { throw PresetError.unexpected }
         try set("transport", [Proto.Step(field: PresetSettings.desqueezeField)], to: UInt64(index))
     }
 }

@@ -1,5 +1,6 @@
 import { combineRgb } from '@companion-module/base'
 import type { CompanionFeedbackDefinitions, CompanionFeedbackBooleanEvent } from '@companion-module/base'
+import { recordAllSummary } from './state.js'
 import type { TwccState } from './state.js'
 import { CURRENT_PAGE_ID, cameraChoices } from './actions.js'
 import { asText, asNumber } from './options.js'
@@ -227,6 +228,29 @@ export function buildFeedbacks(state: TwccState): CompanionFeedbackDefinitions {
 					const cam = state.cameras.get(id)
 					return cam?.lastStill?.saved === true
 				})
+			},
+		},
+
+		record_all_recording: {
+			type: 'boolean',
+			name: 'REC — Record All: Any Recording (Current Page)',
+			description: 'Red when any connected camera on the current page confirms recording = recording.',
+			defaultStyle: { bgcolor: combineRgb(255, 0, 0), color: combineRgb(255, 255, 255) },
+			options: [],
+			callback: (): boolean => {
+				return recordAllSummary(state).rolling.length > 0
+			},
+		},
+
+		record_all_pending: {
+			type: 'boolean',
+			name: 'REC — Record All: Start Pending (Current Page)',
+			description: 'Amber when no camera on the current page is rolling and a REC request is in flight.',
+			defaultStyle: { bgcolor: combineRgb(255, 128, 0), color: combineRgb(0, 0, 0) },
+			options: [],
+			callback: (): boolean => {
+				const summary = recordAllSummary(state)
+				return summary.rolling.length === 0 && summary.anyPending
 			},
 		},
 	}

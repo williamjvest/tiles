@@ -171,6 +171,8 @@ public struct DashboardView: View {
                 if let camera = store.shownCamera(cameraID) { AFSettingsView(camera: camera) }
             case .clips(let cameraID):
                 if let camera = store.shownCamera(cameraID) { ClipListView(camera: camera) }
+            case .tcSettings(let cameraID):
+                if let camera = store.shownCamera(cameraID) { TimecodeSettingsView(camera: camera) }
             case .addTile(let pageID, let phoneCameraID, let cameraID):
                 AddTileSheet(store: store, pageID: pageID, phoneCameraID: phoneCameraID, startCameraID: cameraID)
             }
@@ -285,7 +287,7 @@ public struct DashboardView: View {
             }
             if UserDefaults.standard.bool(forKey: "CCDebugEditing"), !isEditing {
                 // After the first layout pass, so a phone-width window knows it's compact and edits its own layout.
-                DispatchQueue.main.async { toggleEditing() }
+                Task { @MainActor in toggleEditing() }
             }
             // -CCDebugLocked YES: the controls locked, to see a locked page.
             if UserDefaults.standard.bool(forKey: "CCDebugLocked") { store.controlsLocked = true }
@@ -700,8 +702,9 @@ struct LinkMeter: View {
                     camera.reconnectNow()
                 } label: {
                     if let why = Self.down(camera) {
-                        // Says what a tap does: the camera is tried again now, not at its next retry.
-                        Text("Reconnect \(Self.name(camera))")
+                        // Says what a tap does: takes over from another controller, or tries connecting now.
+                        let isInUse: Bool = if case .inUse = camera.state.connection { true } else { false }
+                        Text("\(isInUse ? "Take Over" : "Reconnect") \(Self.name(camera))")
                         Text(why)
                     } else {
                         Text(Self.describe(camera))
@@ -768,6 +771,7 @@ struct LinkMeter: View {
     static func down(_ camera: CameraController) -> String? {
         switch camera.state.connection {
         case .disconnected: "Offline"
+        case .inUse(let reason): reason
         case .failed(let reason): reason
         default: nil
         }
@@ -779,6 +783,7 @@ struct LinkMeter: View {
         case .connecting: "connecting"
         case .awaitingApproval: BluetoothCameraAddress.id(in: camera.slot.host) == nil ? "approve on camera" : "type the camera's code"
         case .fingerprintChanged: "fingerprint changed"
+        case .inUse: "in use"
         case .stale: "resyncing"
         case .disconnected: "offline"
         case .failed: "failed"
@@ -1135,6 +1140,8 @@ enum TileSheet: Identifiable, Hashable, Sendable {
     case afSettings(UUID)
     /// The camera's clips, to play one (`ClipListView`).
     case clips(UUID)
+    /// The camera's timecode settings (`TimecodeSettingsView`, ALEXA Mini).
+    case tcSettings(UUID)
     /// `camera`: the one Add Tile starts on (the one shown, on a phone on its side), else the page's first.
     case addTile(page: UUID, phoneCamera: UUID?, camera: UUID? = nil)
 
@@ -1177,11 +1184,11 @@ enum TileGroup: CaseIterable {
 
     init(_ kind: WidgetKind) {
         switch kind {
-        case .label, .status, .battery, .media, .timecode, .latency, .haLow, .lock, .tally, .call, .cameraMenu,
+        case .label, .status, .battery, .media, .timecode, .tcSettings, .latency, .haLow, .lock, .tally, .call, .cameraMenu,
              .assignable:
             self = .camera
         case .iso, .shutterDial, .shutterValue, .frameRate, .wbPreset, .wbSliders, .iris, .ndPreset, .ndMinus, .ndPlus,
-             .ndMode, .ecs, .shootingMode, .dynamicRange, .colorGamut:
+             .ndMode, .ecs, .slowShutter, .shootingMode, .dynamicRange, .colorGamut:
             self = .exposure
         case .record, .recordAll, .codec, .bitrate, .resolution, .format, .desqueeze, .clipName, .playback, .clips, .proxy,
              .recordedLUT, .imagerMode, .audio, .grabStill:

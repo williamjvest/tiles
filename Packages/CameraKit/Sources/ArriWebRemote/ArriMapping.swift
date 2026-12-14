@@ -18,6 +18,7 @@ public enum ArriField: String, CaseIterable, Sendable {
     case batteryPercent, batteryVoltage, mediaRemaining
     case playbackSpeed, playbackClipIndex, clipCountA, clipCountB, clipTableA, clipTableB
     case reelCardA, reelCardB
+    case tcFreeRun, tcMode, tcRegenSource, tcConnectorMode, tcDropFrame, tcOffset
 
     /// Exact names, the verified ones first.
     public var candidates: [String] {
@@ -75,6 +76,12 @@ public enum ArriField: String, CaseIterable, Sendable {
         case .clipTableB: ["ClipTableCardBVersion"]
         case .reelCardA: ["ReelCountCardA", "ClipNameReelCountCardA", "ReelCountA"]
         case .reelCardB: ["ReelCountCardB", "ClipNameReelCountCardB", "ReelCountB"]
+        case .tcFreeRun: ["TCIsFreeRun"]
+        case .tcMode: ["TCMode"]
+        case .tcRegenSource: ["TCRegenSource"]
+        case .tcConnectorMode: ["TCConnectorMode"]
+        case .tcDropFrame: ["TCCountModeIsDrop"]
+        case .tcOffset: ["TCOffset"]
         }
     }
 
@@ -214,7 +221,7 @@ public enum ArriOutputs {
         for name in snapshot.variables.keys.sorted() where !name.hasPrefix("_") && !name.hasPrefix("Message") {
             let variable = snapshot.variables[name]!
             let w = ArriNames.words(name)
-            if w.contains(where: { ["changed", "event", "effective", "options"].contains($0) }) { continue }
+            if w.contains(where: { ["changed", "event", "effective", "options", "possible", "equals"].contains($0) }) { continue }
             guard let output = outputToken(w) else { continue }
             let rest = w.filter { !output.words.contains($0) }
             let lower = rest.joined()
@@ -262,8 +269,8 @@ public enum ArriOutputs {
                        "width", "position", "size", "aspect", "ratio", "zoom", "magnif", "mode", "hidden"]
         if blocked.contains(where: has) { return [] }
         var list: [MonitorOverlay] = []
-        // The look: a switch naming it, or the Mini's path processing (Log C / Look / ALEXA Classic 709).
-        if has("look") || has("lut") || has("processed") || (has("path") && has("processing")) { list.append(.lut) }
+        // The look: a switch naming it, the Mini's path processing, or the Mini LF's SDI1Gamma/SDI2Gamma (Log C / Look).
+        if has("look") || has("lut") || has("processed") || (has("path") && has("processing")) || has("gamma") { list.append(.lut) }
         if (has("frameline") || (has("frame") && has("line"))) && !has("color") && !has("colour") {
             list.append(.frameGuides)
         }
@@ -428,6 +435,21 @@ public enum ArriFormat {
     /// The first whole number in an EI label ("800", "EI 800", "EI_800").
     public static func eiNumber(_ label: String) -> Int? {
         ArriEnumCatalog.firstGroup(#"(\d+)"#, in: label).flatMap(Int.init)
+    }
+
+    /// Standardizes de-squeeze ratios across ARRI bodies to match Sony/VENICE:
+    /// "1.0", "1.00", "1.0x", "None", "Off" → "Off"; "1.30" → "1.3x", "1.50" → "1.5x", "2.00" → "2.0x", "1.25" → "1.25x".
+    public static func desqueezeLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let lower = trimmed.lowercased()
+        if lower == "off" || lower == "none" { return "Off" }
+        let stripped = lower.hasSuffix("x") ? String(lower.dropLast()) : lower
+        guard let value = Double(stripped), value.isFinite, value > 0 else { return trimmed }
+        if abs(value - 1.0) < 0.005 { return "Off" }
+        if abs(value - value.rounded()) < 0.005 { return String(format: "%.1fx", value) }
+        var s = String(format: "%.2f", value)
+        if s.hasSuffix("0") { s.removeLast() }
+        return "\(s)x"
     }
 
     /// Timecode as text ("01:02:03:04", "01:02:03;04") or BCD (0x01020304: each byte one field, MSB first).

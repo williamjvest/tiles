@@ -137,8 +137,13 @@ extension ControlServer {
             }
         case .press(let what, let button):
             dispatchAction(field: what, cameras: cameras, reply: reply) { cam in
-                guard ["assignable", "autofocus", "still"].contains(what) else { return "unknown button kind" }
+                guard ["assignable", "autofocus", "still", "tcSync"].contains(what) else { return "unknown button kind" }
                 guard cam.state.connection.isControllable else { return "camera not connected" }
+                if what == "tcSync" {
+                    guard cam.state.timecodeSettings?.canSetTimecode == true else { return "no timecode sync on this camera" }
+                    cam.sendLocally(.setTimecodeToCameraTime)
+                    return nil
+                }
                 if what == "still" {
                     // The Grab Still tile: a still to the camera's card. What came of it is in the state, as lastStill.
                     guard cam.state.canGrabStill else { return "no still capture on this camera" }
@@ -707,6 +712,8 @@ extension ControlServer {
         t["recordedLUT"] = choiceBool(get: { $0.recordedLUT }, cmd: { .setRecordedLUT($0) })
         t["proxy"]      = choiceBool(get: { $0.proxyRecording }, cmd: { .setProxyRecording($0) })
         t["ecs"]        = choiceBool(get: { $0.ecs?.on },    cmd: { .setECS($0) })
+        t["slowShutter"] = choiceBool(get: { $0.slowShutter?.on }, cmd: { .setSlowShutter($0) })
+        t["slowShutterFrames"] = choiceInt(get: { $0.slowShutter?.frames }, cmd: { .setSlowShutterFrames($0) })
         t["irisAuto"]   = choiceBool(get: { $0.irisAuto },   cmd: { .setIrisAuto($0) })
         t["ndAuto"]     = choiceBool(get: { $0.ndAuto },     cmd: { .setNDAuto($0) })
         t["isoAuto"]    = choiceBool(get: { $0.isoAuto },    cmd: { .setISOAuto($0) })
@@ -715,6 +722,12 @@ extension ControlServer {
         t["offSpeedRate"] = choiceDouble(get: { $0.frameRate?.variableRate }, cmd: { .setFrameRateVariableRate($0) })
         t["dynamicRange"] = choiceString(get: { $0.dynamicRange }, cmd: { .setDynamicRange($0) })
         t["timecodeDuration"] = choiceBool(get: { $0.timecodeShowsDuration }, cmd: { .setTimecodeShowsDuration($0) })
+        t["tcFreeRun"] = choiceBool(get: { $0.timecodeSettings?.freeRun }, cmd: { .setTimecodeFreeRun($0) })
+        t["tcMode"] = choiceString(get: { $0.timecodeSettings?.mode }, cmd: { .setTimecodeMode($0) })
+        t["tcRegenSource"] = choiceString(get: { $0.timecodeSettings?.regenSource }, cmd: { .setTimecodeRegenSource($0) })
+        t["tcConnectorMode"] = choiceString(get: { $0.timecodeSettings?.connectorMode }, cmd: { .setTimecodeConnectorMode($0) })
+        t["tcDropFrame"] = choiceBool(get: { $0.timecodeSettings?.dropFrame }, cmd: { .setTimecodeDropFrame($0) })
+        t["tcOffset"] = choiceInt(get: { $0.timecodeSettings?.offset }, cmd: { .setTimecodeOffset($0) })
         // Playback's switch and play/pause as fields (`apiPlaybackMode`, `apiPlaying`), so a deck lights them as any other.
         t["playbackMode"] = choiceString(get: { $0.apiPlaybackMode }, cmd: { .playback($0 == "review" ? .review : .live) })
         t["playing"] = choiceBool(get: { $0.apiPlaying }, cmd: { .playback($0 ? .play : .pause) })

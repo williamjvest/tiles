@@ -15,6 +15,62 @@ export function recKeyState(cam: Pick<Camera, "connection" | "fields"> | undefin
   return rec.value === "recording" ? { state: 1, startedAt: rec.startedAt } : { state: 0 };
 }
 
+type RecordAllCamera = Pick<Camera, "id" | "connection" | "fields">;
+
+function recordFieldOf(cam: RecordAllCamera): RecordField | undefined {
+  return cam.fields["record"] as RecordField | undefined;
+}
+
+/**
+ * Record All key state for every camera on the current page: mirrors Tiles' RecordAllTile.
+ * State 1 (red) whenever any reachable camera is confirmed recording, 2 (amber) while a start is pending,
+ * 0 otherwise. Offline cameras are left out rather than holding up the rest.
+ */
+export function recordAllKeyState(
+  pageCameras: ReadonlyArray<RecordAllCamera>,
+  linked: boolean,
+): { state: 0 | 1 | 2; title: string } {
+  if (!linked) return { state: 0, title: "ALL\n—" };
+  const reachable = pageCameras.filter((c) => {
+    if (c.connection !== "connected") return false;
+    const rec = recordFieldOf(c);
+    return rec !== undefined && rec.value !== "unknown";
+  });
+  if (reachable.length === 0) return { state: 0, title: "ALL\n—" };
+  const rolling = reachable.filter((c) => recordFieldOf(c)?.value === "recording");
+  if (rolling.length > 0) {
+    return { state: 1, title: `ALL\n${rolling.length}/${pageCameras.length}` };
+  }
+  const anyPending = reachable.some((c) => Boolean(recordFieldOf(c)?.request));
+  return { state: anyPending ? 2 : 0, title: "ALL" };
+}
+
+/**
+ * What a Record All press sends: with any camera rolling, stops only the rolling reachable ones; otherwise
+ * starts every idle reachable one. A pending start holds a second start, never a stop. Returns null when nothing
+ * should be sent (disconnected, no reachable cameras, or a start already in flight).
+ */
+export function recordAllCommands(
+  pageCameras: ReadonlyArray<RecordAllCamera>,
+  linked: boolean,
+): Array<{ cameraID: string; value: "recording" | "idle" }> | null {
+  if (!linked) return null;
+  const reachable = pageCameras.filter((c) => {
+    if (c.connection !== "connected") return false;
+    const rec = recordFieldOf(c);
+    return rec !== undefined && rec.value !== "unknown";
+  });
+  if (reachable.length === 0) return null;
+  const rolling = reachable.filter((c) => recordFieldOf(c)?.value === "recording");
+  if (rolling.length > 0) {
+    return rolling.map((c) => ({ cameraID: c.id, value: "idle" as const }));
+  }
+  const anyPending = reachable.some((c) => Boolean(recordFieldOf(c)?.request));
+  if (anyPending) return null;
+  const idle = reachable.filter((c) => recordFieldOf(c)?.value === "idle");
+  return idle.length > 0 ? idle.map((c) => ({ cameraID: c.id, value: "recording" as const })) : null;
+}
+
 /** The Playback key's choices: the API's transport commands, plus Live/Review (the `playbackMode` field). */
 export type PlaybackKeyCommand =
   | "togglePlay" | "play" | "pause" | "stop" | "next" | "previous" | "fastForward" | "rewind"

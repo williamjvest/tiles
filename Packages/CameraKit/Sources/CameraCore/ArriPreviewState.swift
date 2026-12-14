@@ -100,10 +100,10 @@ public enum ArriTables {
         return m.contains("35")
     }
 
-    /// The model a Web Remote names by number in `SystemCameraType`: the ALEXA Mini's own page script reads 1 as an
-    /// AMIRA and 2 as an ALEXA Mini (SUP 6.1.2). Other numbers aren't known yet.
+    /// The model a Web Remote names by number in `SystemCameraType`: 1 AMIRA, 2 ALEXA Mini (SUP 6.1.2), 3 ALEXA Mini LF
+    /// (`SystemCameraTypeIsMila`, SUP 7.3).
     public static func modelName(cameraType: Int) -> String? {
-        [1: "AMIRA", 2: "ALEXA Mini"][cameraType]
+        [1: "AMIRA", 2: "ALEXA Mini", 3: "ALEXA Mini LF"][cameraType]
     }
 
     /// An ARRI model name: ALEXA, AMIRA.
@@ -128,6 +128,14 @@ extension MockCameraBackend {
         s.model = model
         s.recording = RecordingControl(state: .idle)
         s.timecode = TimecodeClock(frames: (14 * 3600 + 22 * 60) * 24, anchor: now, rate: 24, fps: 24, isRunning: false)
+        s.timecodeSettings = TimecodeSettings(
+            freeRun: Choice(true, options: [false, true]),
+            mode: Choice("Preset", options: ["Regen", "Preset", "Jam sync"]),
+            regenSource: Choice("LTC in", options: ["LTC in", "EXT"]),
+            connectorMode: Choice("TC In", options: ["Off", "TC In", "TC Out"]),
+            dropFrame: Choice(false, options: [false, true], isWritable: false),
+            offset: Choice(0, options: Array(-20...20))
+        )
         s.iso = Choice(800, options: ArriTables.exposureIndexes(model: model))
         s.nativeISOs = [800]
         s.shutterMode = Choice(.angle, options: [.angle, .speed])
@@ -171,6 +179,10 @@ extension MockCameraBackend {
                                                                       recReview: false, live: true, review: true))
         s.batteryPercent = 82
         s.mediaRemainingMinutes = 38
+        s.mediaSlots = [
+            MediaSlot(label: "A", remainingMinutes: 38, isActive: true),
+            MediaSlot(label: "B", remainingMinutes: 74),
+        ]
         s.latencyMilliseconds = 9
         return s
     }

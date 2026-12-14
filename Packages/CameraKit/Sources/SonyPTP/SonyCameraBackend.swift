@@ -254,6 +254,12 @@ public actor SonyCameraBackend: CameraBackend, LUTImportCapable {
             emit()
             await waitForApprovalAndRetry(host: ptpHost, config: transportConfig, guid: guid, attempt: mine)
             return
+        } catch PTPError.busy {
+            approvalHint?.cancel()
+            guard attempt == mine else { return }
+            state.connection = .inUse("Another controller is already connected to this camera.")
+            emit()
+            return
         } catch {
             approvalHint?.cancel()
             fail(error.localizedDescription, attempt: mine); return
@@ -307,6 +313,11 @@ public actor SonyCameraBackend: CameraBackend, LUTImportCapable {
         }
         do {
             try await open()
+        } catch PTPError.busy {
+            guard attempt == mine else { return }
+            state.connection = .inUse("Another controller is already connected to this camera.")
+            emit()
+            return
         } catch {
             fail((error as? LocalizedError)?.errorDescription ?? "\(error)", attempt: mine); return
         }
@@ -389,6 +400,10 @@ public actor SonyCameraBackend: CameraBackend, LUTImportCapable {
             await setShutterSpeedCmd(v)
         case .setShutterMode(let v):
             await setShutterModeCmd(v)
+        case .setSlowShutter(let on):
+            await setSlowShutterCmd(on)
+        case .setSlowShutterFrames(let frames):
+            await setSlowShutterFramesCmd(frames)
         case .setFocusMode(let v):
             await setFocusModeCmd(v)
         case .setNDPreset(let v):
@@ -505,6 +520,8 @@ public actor SonyCameraBackend: CameraBackend, LUTImportCapable {
             await setProp(code: SDIPropCode.afAssist.rawValue, data: Data([on ? 0x02 : 0x01]))
         case .setMonitorOverlay, .setStatusTextContent, .setZebraLevel, .setFrameGuideRatio,
              .setClipCameraPosition, .setTimecodeShowsDuration,
+             .setTimecodeFreeRun, .setTimecodeMode, .setTimecodeRegenSource,
+             .setTimecodeConnectorMode, .setTimecodeDropFrame, .setTimecodeOffset, .setTimecodeToCameraTime,
              .setDynamicRange, .autoFocus, .setAudio, .setUserFrameLines, .setFrameLineSet, .setOutputFollows, .grabStill:
             break  // not in PTP 3 on these bodies (or not offered on them yet)
         case .playback(let cmd):
@@ -540,9 +557,9 @@ public actor SonyCameraBackend: CameraBackend, LUTImportCapable {
         } catch {
             guard attempt == mine else { return }
             // The FX3 serves one PTP-IP initiator at a time: a second controller gets through Init and is then
-            // dropped during session setup. Say so instead of "Session setup failed: disconnected".
+            // dropped during session setup. Pause in `.inUse` so Tiles doesn't hammer the camera every 10 s.
             if case PTPError.disconnected = error {
-                state.connection = .failed("The camera closed the session. Is another controller connected to it?")
+                state.connection = .inUse("Another controller is connected to this camera.")
             } else {
                 state.connection = .failed("Session setup failed: \(error)")
             }

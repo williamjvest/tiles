@@ -75,7 +75,10 @@ on the Monitor and VF, zebra on the VF; color bars, sensor flip and playback. Tr
 
 A VENICE takes one connection at a time: Tiles or its web page, not both, and the two connected together trip it up.
 So Tiles has no Web GUI button: to use the camera's own page, quit Tiles first. After Tiles quits, the camera
-takes a few seconds to let the next connection in. Changing the imager mode, the codec, the project rate or the
+takes a few seconds to let the next connection in. Between two Tiles devices on the same network (for VENICE or Sony
+PTP-IP cameras), Tiles coordinates automatically over Bonjour: the second device pauses in **In use** instead of
+kicking or hammering the camera, connects automatically when the first device locks or closes, or lets you tap the
+status tile → **Take Over** for a clean handoff. Changing the imager mode, the codec, the project rate or the
 de-squeeze restarts the camera's picture (X-OCN to ProRes reboots it), so Tiles asks first. A setting the camera has
 locked (the imager mode while recording, say) is grayed until it unlocks. The base ISO switch puts the EI on the new
 base (800 or 3200): the camera itself would go back to the EI it last had on that base. Tap the timecode to switch the camera's own
@@ -98,18 +101,21 @@ position (C, L, R). On SDI 3/4 the status info is the camera's one SDI overlay, 
 Remote page does, and that has no login. Get the camera onto the network: its Ethernet (on an ALEXA Mini the ETH socket
 is a 10-pin LEMO, so it needs ARRI's KC 153-S cable to RJ-45), or its Wi-Fi, which is on by default (the camera is
 then 192.168.153.1, or joins a network in Wi-Fi client mode). Set the LAN IP under System > Network/WiFi (DHCP, or a
-static address), and read it off INFO > Network info, which also shows the camera's Web Remote URL. In Tiles: **ARRI**
-→ the address (or `mini-<serial>.local` on an ALEXA Mini).
-Tiles says "This camera answered as an ALEXA Mini". The page it gets has REC, EI, shutter (angle and time), ND, white
-balance (Kelvin and CC), sensor fps, sensor mode and codec, the look (which one, and on or off output by output),
+static address), and read it off INFO > Network info, which also shows the camera's Web Remote URL. With CAP Server on
+(factory default), ARRI cameras appear automatically in **Add Camera → On This Network** and **On the HaLow Mesh**;
+otherwise pick **ARRI** and type the address (or `mini-<serial>.local`).
+Tiles says "This camera answered as an ALEXA Mini" (or "ALEXA Mini LF"). The page it gets has REC, EI, shutter (angle and time), ND, white
+balance (Kelvin and CC), sensor fps, sensor mode and codec, the look (which one, and on or off output by output, plus
+uploading `.cube`/`.aml`/`.alf4` Looks and renaming user Looks via **Load Look onto Camera…** over CAP),
 frame lines, false color, zebra, peaking and overlays on each output (SDI 1, SDI 2, EVF, and MON on a Mini LF or
 ALEXA 35), a true clean feed on each SDI (Clean Feed is the camera's SDI 1 / SDI 2 image: Clean, as it records, no
 overlays or surround view; only one SDI can be Processed unless SDI 2 clones SDI 1, so the other's switch grays), the
-lens's iris as the camera reads it, reel and camera letter, and playback. In Add Tile: **Color Bars** (the camera's own
+lens's iris as the camera reads it, 4-channel audio meters and inputs, still grab to USB, timecode settings (with Set
+to Camera Time), reel and camera letter, and playback. In Add Tile: **Color Bars** (the camera's own
 SMPTE bars on SDI, in standby only; REC turns them off) and **Sensor Flip** (on is V+H, the camera upside down; any
 flip set on the camera reads as on). Sensor flip flips the recording too, not just the monitors. ARRI's
-names are on the tiles: EI, Look, Peaking. Not yet tried on a camera; the demos (Demo → ALEXA Mini, Mini LF, ALEXA 35)
-show the page.
+names are on the tiles: EI, Look, Peaking. Verified on an ALEXA Mini (SUP 6.1.2) and an ALEXA Mini LF (SUP 7.3.2 over
+HaLow); multiple Tiles devices can connect to the same ARRI body simultaneously.
 
 **On a Mac, a Sony or Blackmagic camera can be on a USB-C cable instead.** On a Sony camera: MENU → Setup → USB → USB
 Connection Mode → **Remote Shooting**, then plug it into the Mac. Add Camera lists it under **On USB**; tap it. No

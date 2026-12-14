@@ -115,6 +115,9 @@ public actor VeniceCameraBackend: CameraBackend {
         colorBarEnabled, lookMode, lookPreset, lookUserFileID, lookUserFileName, lookARTFileID, lookARTFileName,
         "Output.Video.SDI.LUT.Value.LockStatus", "Output.Video.ViewFinder.LUT.Value.LockStatus",
         VeniceMenu.followsSdi34, VeniceMenu.followsMonitor, VeniceMenu.followsHdmi, VeniceMenu.monitorOutSource,
+        driveStatus, mediaRecording, mediaFileStatus, mediaWriteProtected, systemStorage,
+        batteryType, statusWarning, statusTemperatureError, statusBatteryError,
+        statusExtIFError, statusFirmwareMismatch, statusClipNameMismatch,
     ]
     /// The option lists Tiles reads besides the fields' own.
     static let extraLists = [

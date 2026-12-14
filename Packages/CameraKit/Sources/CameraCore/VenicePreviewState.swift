@@ -90,6 +90,10 @@ extension MockCameraBackend {
         // VENICE 2 shows its battery in volts (it reads no percentage while it does).
         s.batteryVolts = 14.6
         s.mediaRemainingMinutes = 46
+        s.mediaSlots = [
+            MediaSlot(label: "A", remainingMinutes: 46, isActive: true),
+            MediaSlot(label: "B", remainingMinutes: 94),
+        ]
         s.latencyMilliseconds = 6
         // Its menu keys, its frame line sets' user frame lines (both off, as the real one read) and four audio meters.
         s.cameraButtons = [.menu, .home, .back, .up, .down, .enter]

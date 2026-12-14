@@ -18,7 +18,7 @@ struct PresetFileTests {
         let settings = PresetSettings(try PresetFile(fixture()))
         #expect(settings.statusText == [true, true, true, false])
         #expect(settings.statusTextContent == [.meters, .meters, .meters, .cinematographer])
-        #expect(settings.desqueeze == "None")
+        #expect(settings.desqueeze == "Off")
     }
 
     @Test("A change touches that value alone, and everything else goes back byte for byte")
@@ -186,7 +186,7 @@ struct PresetBackendTests {
     func readOnConnect() async throws {
         let (cam, _, t, state) = try await connected()
         defer { cam.stop(); t.cancel() }
-        #expect(state.desqueeze?.value == "None" && state.desqueeze?.options.count == 7)
+        #expect(state.desqueeze?.value == "Off" && state.desqueeze?.options.count == 7)
         #expect(state.monitoring?.outputs.map { $0.overlays[.statusText]?.value } == [true, true, true, false])
         #expect(sdi(state)?.statusTextContent?.value == .cinematographer)
         #expect(sdi(state)?.statusTextContent?.options == [.cinematographer, .director])
@@ -268,7 +268,7 @@ struct PresetBackendTests {
         await backend.send(.setDesqueeze("1.5x"))
         #expect(cam.presetLoads == 0 && cam.config.desqueeze == 0)
         let refused = await backend.state
-        #expect(refused.desqueeze?.value == "None" && refused.desqueeze?.pending == nil)
+        #expect(refused.desqueeze?.value == "Off" && refused.desqueeze?.pending == nil)
 
         cam.setPartWrittenSaves(1)
         await backend.send(.setDesqueeze("1.5x"))
@@ -402,7 +402,7 @@ struct PresetBackendTests {
         let during = await backend.state
         #expect(cam.presetRequests == 0 && during.desqueeze == nil)
         cam.setTransportMode("InputPreview")
-        #expect(await collectUntil(backend: backend) { $0.desqueeze?.value == "None" } != nil)
+        #expect(await collectUntil(backend: backend) { $0.desqueeze?.value == "Off" } != nil)
         #expect(cam.presetRequests > 0 && cam.config.presets.isEmpty)
     }
 
@@ -435,7 +435,7 @@ struct PresetBackendTests {
             $0.falseColorEnabled = ["FrontUSBC": true]
         }
         defer { cam.stop(); t.cancel() }
-        #expect(state.desqueeze?.value == "None" && state.offers(.statusText) && state.offers(.statusTextContent))
+        #expect(state.desqueeze?.value == "Off" && state.offers(.statusText) && state.offers(.statusTextContent))
         await backend.send(.setDesqueeze("1.5x"))
         // Should the change not land, what the camera and the backend had: the fake dropping a binary upload
         // is diagnosed here.

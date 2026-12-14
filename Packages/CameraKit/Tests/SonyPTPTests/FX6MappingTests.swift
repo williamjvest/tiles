@@ -285,4 +285,38 @@ struct FX6MappingTests {
         #expect(custom.baseSensitivity?.options == ["Low", "High"])
         #expect(try Self.state(Self.asFound).baseSensitivity == nil)
     }
+
+    @Test("Slow shutter: 0xD014 on/off and 0xD015 frames follow isSettable across standby, ECS, speed-off and playback")
+    func slowShutter() throws {
+        let standby = try #require(try Self.state(Self.asFound).slowShutter)
+        #expect(standby.on.value == false && standby.on.isWritable == false)
+        #expect(standby.frames?.value == 0)
+        #expect(standby.frames?.options == [2, 3, 4, 5, 6, 7, 8, 16, 32, 64])
+        #expect(standby.frames?.isWritable == true)
+
+        // While ECS is on, speed is off, or in playback, 0xD015 goes display-only.
+        #expect(try Self.state(Self.ecsProxy).slowShutter?.frames?.isWritable == false)
+        #expect(try Self.state(Self.changed).slowShutter?.frames?.isWritable == false)
+        #expect(try Self.state(Self.paused).slowShutter?.frames?.isWritable == false)
+
+        // Synthetic enabled ON state (0xD014 = 0x02, 0xD015 = 8).
+        let slowOn = SDIDevicePropInfo(
+            code: SDIPropCode.shutterSlow.rawValue, dataType: .uint8, getSet: .getSet, isEnabled: .enabled,
+            defaultValue: Data([0x01]), currentValue: Data([0x02]),
+            defaultStringValue: "", stringValue: "", defaultArrayValues: [], arrayValues: [],
+            formFlag: .enumeration, rangeMin: Data(), rangeMax: Data(), rangeStep: Data(),
+            enumValues: [Data([0x01]), Data([0x02])], enumValuesAll: [Data([0x01]), Data([0x02])]
+        )
+        let frames8 = SDIDevicePropInfo(
+            code: SDIPropCode.shutterSlowFrames.rawValue, dataType: .uint8, getSet: .getSet, isEnabled: .enabled,
+            defaultValue: Data([0x00]), currentValue: Data([8]),
+            defaultStringValue: "", stringValue: "", defaultArrayValues: [], arrayValues: [],
+            formFlag: .enumeration, rangeMin: Data(), rangeMax: Data(), rangeStep: Data(),
+            enumValues: [2, 4, 8, 16].map { Data([UInt8($0)]) },
+            enumValuesAll: [2, 4, 8, 16].map { Data([UInt8($0)]) }
+        )
+        let mapped = try #require(StateMapper(props: [slowOn, frames8]).slowShutter())
+        #expect(mapped.on == Choice(true, options: [false, true], isWritable: true))
+        #expect(mapped.frames == Choice(8, options: [2, 4, 8, 16], isWritable: true))
+    }
 }

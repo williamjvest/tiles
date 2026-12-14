@@ -1,3 +1,4 @@
+import CameraCore
 import Foundation
 
 /// HTTP to one camera's Web Remote: the calls the camera's own page makes, nothing pipelined beyond what the page
@@ -32,7 +33,7 @@ public final class ArriClient: Sendable {
         session = URLSession(configuration: config)
         let long = URLSessionConfiguration.ephemeral
         long.timeoutIntervalForRequest = 45
-        long.timeoutIntervalForResource = 50
+        long.timeoutIntervalForResource = 120
         long.requestCachePolicy = .reloadIgnoringLocalCacheData
         long.httpMaximumConnectionsPerHost = 1
         longSession = URLSession(configuration: long)
@@ -69,6 +70,9 @@ public final class ArriClient: Sendable {
 
     /// `set.cgi`: one or more variables. Throws unless the camera answers `result: 1`.
     public func set(_ values: [String: ArriValue]) async throws {
+        for key in values.keys where MediaSafety.refuses(key) {
+            throw ArriError.refused(MediaSafety.refusal(key))
+        }
         let body = values.mapValues(\.json)
         let data = try await post("/set.cgi", body)
         let json = try Self.object(data)
@@ -79,6 +83,10 @@ public final class ArriClient: Sendable {
     /// `call.cgi`: runs a command by the camera's ID for it. A result of 0 or more is accepted.
     @discardableResult
     public func call(_ commandID: String, set values: [String: ArriValue] = [:]) async throws -> Int {
+        if MediaSafety.refuses(commandID) { throw ArriError.refused(MediaSafety.refusal(commandID)) }
+        for key in values.keys where MediaSafety.refuses(key) {
+            throw ArriError.refused(MediaSafety.refusal(key))
+        }
         let data = try await post("/call.cgi", ["command": commandID, "set": values.mapValues(\.json)])
         let json = try Self.object(data)
         guard let result = (json["result"] as? NSNumber)?.intValue, result >= 0 else {

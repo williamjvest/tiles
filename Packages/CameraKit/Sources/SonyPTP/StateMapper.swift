@@ -29,6 +29,7 @@ public struct StateMapper {
         state.shutterAngle  = shutterAngle()
         state.shutterSpeed  = shutterSpeed()
         state.shutterMode   = shutterMode()
+        state.slowShutter   = slowShutter()
         state.focusMode     = focusMode()
         state.focusIsAuto   = focusIsAuto(state.focusMode)
         state.subjectRecognition = subjectRecognition(names: subjectNames)
@@ -55,6 +56,7 @@ public struct StateMapper {
         state.batteryMinutes        = batteryMinutes()
         state.powerSource           = powerSource()
         state.mediaRemainingMinutes = mediaRemainingMinutes()
+        state.mediaSlots            = mediaSlots(isRecording: state.recording.state == .recording)
         state.warnings      = warnings()
         state.alerts        = alerts()
         // Not in Sony's PTP 3 for these bodies (docs/protocol.md §6.9, §6.10; docs/fx3-controls.md).
@@ -358,6 +360,36 @@ public struct StateMapper {
         }
         return Choice(current, options: opts.isEmpty ? [.angle, .speed] : opts,
                       isWritable: prop.isSettable)
+    }
+
+    /// Slow shutter (SLS) from Shutter Slow 0xD014 (UINT8: 0x01 OFF, 0x02 ON) and Shutter Slow Frames 0xD015
+    /// (UINT8: 0x00 "-", else accumulated frames 2–64). Present on FX6, BURANO, FX5 and FX3; each follows
+    /// the camera's own `isSettable` flag, and frame counts are normalized ascending.
+    public func slowShutter() -> SlowShutterState? {
+        let slowProp = propsByCode[SDIPropCode.shutterSlow.rawValue].flatMap { $0.isEnabled == .disabled ? nil : $0 }
+        let framesProp = propsByCode[SDIPropCode.shutterSlowFrames.rawValue].flatMap { $0.isEnabled == .disabled ? nil : $0 }
+        guard slowProp != nil || framesProp != nil else { return nil }
+
+        let onChoice: Choice<Bool>
+        if let slowProp, let raw = slowProp.currentUInt8() {
+            onChoice = Choice(raw == 0x02, options: [false, true], isWritable: slowProp.isSettable)
+        } else {
+            let active = (framesProp?.currentUInt8() ?? 0) > 0
+            onChoice = Choice(active, options: [false, true], isWritable: false)
+        }
+
+        let framesChoice: Choice<Int>?
+        if let framesProp, let raw = framesProp.currentUInt8() {
+            let listed = framesProp.enumCurrentUInt8().isEmpty ? framesProp.enumAllUInt8() : framesProp.enumCurrentUInt8()
+            var options = Array(Set(listed.filter { $0 > 0 }.map(Int.init))).sorted()
+            let current = Int(raw)
+            if current > 0 && !options.contains(current) { options = (options + [current]).sorted() }
+            framesChoice = Choice(current, options: options, isWritable: framesProp.isSettable && !options.isEmpty)
+        } else {
+            framesChoice = nil
+        }
+
+        return SlowShutterState(on: onChoice, frames: framesChoice)
     }
 
     /// The name the next recording gets, 0xE00B Recorder Clip Name. (0xD1CA "Recording Setting File Name"
@@ -732,6 +764,30 @@ public struct StateMapper {
         case 0x03: return "PoE"
         default: return nil
         }
+    }
+
+    /// Per-card media slots (`CameraState.mediaSlots`): every OK slot (A = SLOT1 0xD248/0xD24A, B = SLOT2
+    /// 0xD256/0xD258) with its remaining minutes (0 when full). Sony PTP does not report which slot is selected when
+    /// both are inserted, so `isActive` is set only when a single card is present.
+    public func mediaSlots(isRecording: Bool = false) -> [MediaSlot] {
+        let defs: [(label: String, status: SDIPropCode, remaining: SDIPropCode)] = [
+            ("A", .mediaSlot1Status, .mediaSlot1Remaining),
+            ("B", .mediaSlot2Status, .mediaSlot2Remaining),
+        ]
+        var slots: [MediaSlot] = []
+        for (i, def) in defs.enumerated() {
+            let status = propsByCode[def.status.rawValue]?.currentUInt8()
+            guard status == 0x01 || (status == nil && i == 0),
+                  let prop = propsByCode[def.remaining.rawValue], prop.isEnabled != .disabled,
+                  let raw = prop.currentUInt32() else { continue }
+            let minutes = raw > 0 ? max(1, Int(raw) / 60) : 0
+            slots.append(MediaSlot(label: def.label, remainingMinutes: minutes))
+        }
+        if slots.count == 1 {
+            slots[0].isActive = true
+            slots[0].isRecording = isRecording
+        }
+        return slots
     }
 
     /// Media remaining (minutes): the first slot with a card that's OK (Media Slot Status 0xD248 / 0xD256: 0x01 OK) and

@@ -956,6 +956,9 @@ struct MeshDeviceTests {
     @Test("Cameras by what they say: Sony's DHCP name, Blackmagic's and Sony Imaging's OUIs; nothing else")
     func cameraMakers() {
         #expect(MeshDeviceList.cameraMaker(hostname: "SonyImagingDevice", mac: "a0:cd:f3:00:00:01") == .sony)
+        #expect(MeshDeviceList.cameraMaker(hostname: "MINI-LF-00001", mac: "02:00:00:00:01:08") == .arri)
+        #expect(MeshDeviceList.cameraMaker(hostname: "mini-12345", mac: "c0:ee:40:00:00:01") == .arri)
+        #expect(MeshDeviceList.cameraMaker(hostname: "ALEXA35-54321", mac: "c0:ee:40:00:00:02") == .arri)
         #expect(MeshDeviceList.cameraMaker(hostname: nil, mac: "7C:2E:0D:12:34:56") == .blackmagic)
         #expect(MeshDeviceList.cameraMaker(hostname: nil, mac: "2c:97:ed:00:00:01") == .sony)
         #expect(MeshDeviceList.cameraMaker(hostname: "camera-a", mac: "a0:cd:f3:00:00:01") == nil)

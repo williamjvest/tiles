@@ -20,6 +20,7 @@ Buttons store the camera's UUID, not its label. The dropdown shows `C · FX3` bu
 |---|---|
 | REC — Start/Stop | `set record=recording/idle` |
 | REC — Toggle | Server resolves from confirmed state; `unknown` → `rejected` (logged, not retried) |
+| REC — Record All (Current Page) | Mirrors Tiles' Record All tile: stops every rolling camera on the current page if any is rolling, otherwise starts every idle one; offline cameras are skipped |
 | Field — Set Value | Absolute set; value must be in options or within range |
 | Field — Step +/− | Steps through options (choice) or by N×step units (level) |
 | Field — Cycle | Next option, wrapping |
@@ -54,6 +55,8 @@ Pair **Drive** on a button's **Pressed** (down) action with **Stop** on its **Re
 | **Field Writable** | Field present and `writable=true` |
 | **Radio Bars Below** | `radio.bars < threshold` |
 | **Camera — Last Still Saved** | `lastStill.saved=true` — the last Grab Still saved to the card |
+| **REC — Record All: Any Recording** | Any connected camera on the current page confirms `record.value=recording` |
+| **REC — Record All: Start Pending** | No camera on the current page is rolling and a REC start request is in flight |
 
 ## Variables
 
@@ -72,6 +75,9 @@ Variables use the camera's current label as prefix (e.g. `C` for camera labeled 
 | `$(twcc:C_connection)` | Connection state |
 | `$(twcc:C_id)` | Camera UUID |
 | `$(twcc:current_page)` | Current page name |
+| `$(twcc:page_rec_rolling)` | Confirmed recording cameras on the current page |
+| `$(twcc:page_rec_total)` | Total cameras on the current page |
+| `$(twcc:page_rec_status)` | Record All status (`1/2` while rolling, `IDLE`, or `—` when none reachable) |
 | `$(twcc:radio_bars)` | HaLow bars 0.0–1.0 |
 | `$(twcc:halow_signal_dbm)` | HaLow first-node dBm |
 

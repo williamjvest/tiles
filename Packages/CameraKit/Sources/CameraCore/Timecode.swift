@@ -13,20 +13,24 @@ public struct TimecodeClock: Sendable, Equatable {
     /// Real frames per second used for elapsed time (23.976 for "24" on most cameras).
     public var fps: Double
     public var isRunning: Bool
+    /// True for drop-frame timecode (`HH:MM:SS;FF`), false for non-drop (`HH:MM:SS:FF`).
+    public var isDropFrame: Bool
 
-    public init(frames: Int, anchor: Date, rate: Int, fps: Double, isRunning: Bool) {
+    public init(frames: Int, anchor: Date, rate: Int, fps: Double, isRunning: Bool, isDropFrame: Bool = false) {
         self.frames = frames
         self.anchor = anchor
         self.rate = max(rate, 1)
         self.fps = fps > 0 ? fps : Double(max(rate, 1))
         self.isRunning = isRunning
+        self.isDropFrame = isDropFrame
     }
 
-    public init(hours: Int, minutes: Int, seconds: Int, frames: Int, rate: Int, fps: Double, anchor: Date, isRunning: Bool) {
+    public init(hours: Int, minutes: Int, seconds: Int, frames: Int, rate: Int, fps: Double, anchor: Date, isRunning: Bool,
+                isDropFrame: Bool = false) {
         let nominal = max(rate, 1)
         self.init(
             frames: ((hours * 60 + minutes) * 60 + seconds) * nominal + frames,
-            anchor: anchor, rate: nominal, fps: fps, isRunning: isRunning
+            anchor: anchor, rate: nominal, fps: fps, isRunning: isRunning, isDropFrame: isDropFrame
         )
     }
 
@@ -36,10 +40,11 @@ public struct TimecodeClock: Sendable, Equatable {
         return frames + Int((elapsed * fps).rounded(.down))
     }
 
-    /// `HH:MM:SS:FF`, wrapping at 24 hours.
+    /// `HH:MM:SS:FF` (or `HH:MM:SS;FF` when drop-frame), wrapping at 24 hours.
     public func string(at date: Date) -> String {
         let total = frames(at: date) % (rate * 86_400)
         let seconds = total / rate
-        return String(format: "%02d:%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60, total % rate)
+        let sep = isDropFrame ? ";" : ":"
+        return String(format: "%02d:%02d:%02d%@%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60, sep, total % rate)
     }
 }

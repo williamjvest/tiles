@@ -115,6 +115,16 @@ switches, and the update answer `{id, variables: {Name: {value, type, min, max, 
 still open (REC, playback and the iris need a card and a lens), is in docs/alexa-mini-controls.md. Tiles skips a
 clip with `_BJbzscJjEeSbpa7lQ8OAJw` back and `_H_V7l8JjEeSbpa7lQ8OAJw` forward.
 
+The second camera, an **ALEXA Mini LF on SUP 7.3.2** (2026-12-13, over Wi-Fi Client + OpenMANET HaLow),
+verified `SystemCameraType` `3` ("ALEXA Mini LF"), `SDI1Gamma` / `SDI2Gamma` per-output LUT switches, SUP 7.3
+`PlayBackPrepare` (`PlaybackMediumSelected_Local` + `ClipTableCardBVersion`) & `ClipTableCardB` filenames, `LookLoad`
+(`_YHSc0AYxEempiIbrRT__HvA`), `TCSet` (`_v66coBD__EemDIpu2By7vHQ`), `StillCapture` (`_O_7PB58DEeO3soDVkHUpEQ`),
+4-channel audio meters & inputs, `…ExposureTool` + `…ExposureToolIsOn` (Zebra vs False Color), and 4 reloading
+ARRIRAW/sensor-format switches (6–9 s reconnect over HaLow; ~8.7 kbit/s idle chatter). It also confirmed **CAP on TCP
+port 5055** (`_cap._tcp` Bonjour discovery via `ArriAdverts`), `MD5(password + challenge)` auth (`0x0081`/`0x0082`),
+and Look management (`ArriCAPClient` + `ArriLookFile` ALF-2 `.cube → .aml`): `AddLookFile` (`0x00F0`), `RenameLookFile`
+(`0x00F1`), `LoadLookFile` (`0x00B1`), and `GetLookFile` (`0x00F3`).
+
 ## Capture day (whenever an ALEXA Mini is on the network)
 
 Kit: `scripts/arri/arri.py` (and `mock_alexa.py` to rehearse against; rehearsed 2026-10-22). Captures go to

@@ -361,7 +361,8 @@ struct LUTTile: View {
                             size: Theme.valueSize(oneLine: oneLine, height: size.height, max: Theme.textValueMax, scale: s),
                             options: lut?.options ?? [], title: { lutTitle($0, names: lutNames) }, isLive: liveLUT,
                             extra: camera.lutImporter == nil ? nil
-                                : MenuExtra(title: "Load LUT onto Camera…", systemImage: "square.and.arrow.down") {
+                                : MenuExtra(title: camera.state.make == .arri ? "Load Look onto Camera…" : "Load LUT onto Camera…",
+                                            systemImage: "square.and.arrow.down") {
                                     presentTileSheet(.lutImport(camera.id))
                                 },
                             multiline: !oneLine,

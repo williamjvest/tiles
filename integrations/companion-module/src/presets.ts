@@ -368,6 +368,31 @@ export function buildPresets(state: TwccState): {
 		})
 	}
 
+	// Global Record All button — mirrors Tiles' Record All tile for the current page
+	presets['global_record_all'] = {
+		type: 'simple',
+		name: 'Record All (Current Page)',
+		style: {
+			text: 'REC ALL\n$(twcc:page_rec_status)',
+			size: '14',
+			color: combineRgb(255, 255, 255),
+			bgcolor: combineRgb(0, 0, 0),
+		},
+		feedbacks: [
+			{
+				feedbackId: 'record_all_pending',
+				options: {},
+				style: { bgcolor: combineRgb(255, 128, 0), color: combineRgb(0, 0, 0) },
+			},
+			{
+				feedbackId: 'record_all_recording',
+				options: {},
+				style: { bgcolor: combineRgb(255, 0, 0), color: combineRgb(255, 255, 255) },
+			},
+		],
+		steps: [{ down: [{ actionId: 'record_all', options: {} }], up: [] }],
+	}
+
 	// Global lock button
 	presets['global_lock'] = {
 		type: 'simple',
@@ -386,7 +411,9 @@ export function buildPresets(state: TwccState): {
 	const globalSection: CompanionPresetSection = {
 		id: 'section_global',
 		name: 'Global',
-		definitions: [{ id: 'grp_global', type: 'simple', name: 'Global Controls', presets: ['global_lock'] }],
+		definitions: [
+			{ id: 'grp_global', type: 'simple', name: 'Global Controls', presets: ['global_record_all', 'global_lock'] },
+		],
 	}
 	sections.push(globalSection)
 

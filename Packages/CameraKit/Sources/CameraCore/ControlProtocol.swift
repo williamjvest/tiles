@@ -231,6 +231,8 @@ public enum APIFieldAny: Codable, Sendable, Equatable {
         if let v = choice(state.recordedLUT, toValue: { AnyCodable($0) }) { f["recordedLUT"] = v }
         if let v = choice(state.proxyRecording, toValue: { AnyCodable($0) }) { f["proxy"] = v }
         if let v = choice(state.ecs?.on, toValue: { AnyCodable($0) }) { f["ecs"] = v }
+        if let v = choice(state.slowShutter?.on, toValue: { AnyCodable($0) }) { f["slowShutter"] = v }
+        if let v = choice(state.slowShutter?.frames, toValue: { AnyCodable($0) }) { f["slowShutterFrames"] = v }
         if let v = choice(state.irisAuto, toValue: { AnyCodable($0) }) { f["irisAuto"] = v }
         if let v = choice(state.ndAuto, toValue: { AnyCodable($0) }) { f["ndAuto"] = v }
         if let v = choice(state.isoAuto, toValue: { AnyCodable($0) }) { f["isoAuto"] = v }
@@ -238,6 +240,14 @@ public enum APIFieldAny: Codable, Sendable, Equatable {
         if let v = choice(state.userFrameLinesB, toValue: { AnyCodable($0) }) { f["userFrameB"] = v }
         if let v = choice(state.clipFlag, toValue: { AnyCodable($0.rawValue) }) { f["clipFlag"] = v }
         if let v = choice(state.timecodeShowsDuration, toValue: { AnyCodable($0) }) { f["timecodeDuration"] = v }
+        if let tc = state.timecodeSettings {
+            if let v = choice(tc.freeRun, toValue: { AnyCodable($0) }) { f["tcFreeRun"] = v }
+            if let v = choice(tc.mode, toValue: { AnyCodable($0) }) { f["tcMode"] = v }
+            if let v = choice(tc.regenSource, toValue: { AnyCodable($0) }) { f["tcRegenSource"] = v }
+            if let v = choice(tc.connectorMode, toValue: { AnyCodable($0) }) { f["tcConnectorMode"] = v }
+            if let v = choice(tc.dropFrame, toValue: { AnyCodable($0) }) { f["tcDropFrame"] = v }
+            if let v = choice(tc.offset, toValue: { AnyCodable($0) }) { f["tcOffset"] = v }
+        }
         if let v = choice(state.apiPlaybackMode, toValue: { AnyCodable($0) }) { f["playbackMode"] = v }
         if let v = choice(state.apiPlaying, toValue: { AnyCodable($0) }) { f["playing"] = v }
 
@@ -899,6 +909,7 @@ extension ConnectionState {
         case .failed: "failed"
         case .awaitingApproval: "awaitingApproval"
         case .fingerprintChanged: "fingerprintChanged"
+        case .inUse: "inUse"
         }
     }
 }

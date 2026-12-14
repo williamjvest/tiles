@@ -293,6 +293,7 @@ public actor BlackmagicCameraBackend: CameraBackend {
             // and the delegate then pins it, so later handshakes stay quiet. Carry it over or this assignment drops it.
             initial.observedFingerprint = state.observedFingerprint
             state = initial
+            for alert in state.alerts { ActivityLog.shared.note(host, alert) }
             collecting = false
             clipFiles = [:]
             applyClipList()
@@ -925,7 +926,9 @@ public actor BlackmagicCameraBackend: CameraBackend {
             if clipUnnamed { Task { await self.readClipFiles() } }
         }
         let hadIris = state.iris != nil
+        let beforeAlerts = state.alerts
         BlackmagicRESTStateMapper.applyEvent(property: property, value: value, to: &state)
+        for alert in state.alerts where !beforeAlerts.contains(alert) { ActivityLog.shared.note(host, alert) }
         if property == "/timelines/0" || property == "/transports/0/clipIndex" { applyClipList() }
         // The settings set through a preset gray for a take, and come back after it, read again: a camera that was
         // rolling when Tiles connected hasn't had them read at all.
@@ -1164,9 +1167,12 @@ public actor BlackmagicCameraBackend: CameraBackend {
             try await setAudio(channel, setting)
 
         case .setNDMode, .setCall, .setColorGamut, .pressCameraButton, .setUserFrameLines, .setFrameLineSet,
-             .setShootingMode, .setGain, .setBaseSensitivity, .setRecordedLUT, .setProxyRecording, .setECS, .stepECS, .setIrisAuto,
+             .setShootingMode, .setGain, .setBaseSensitivity, .setRecordedLUT, .setProxyRecording, .setECS, .stepECS,
+             .setSlowShutter, .setSlowShutterFrames, .setIrisAuto,
              .setNDAuto, .setISOAuto, .driveFocus, .driveZoom, .pressAssignable, .setOutputFollows, .setSteadyShot, .setImagerMode,
-             .setSubjectRecognition, .setFocusArea, .setAFTransitionSpeed, .setAFSubjectShift, .setAFAssist:
+             .setSubjectRecognition, .setFocusArea, .setAFTransitionSpeed, .setAFSubjectShift, .setAFAssist,
+             .setTimecodeFreeRun, .setTimecodeMode, .setTimecodeRegenSource, .setTimecodeConnectorMode,
+             .setTimecodeDropFrame, .setTimecodeOffset, .setTimecodeToCameraTime:
             break  // a BURANO's, a VENICE's, an FX6's or an FX5's: the Blackmagic REST API has none of them
         }
     }

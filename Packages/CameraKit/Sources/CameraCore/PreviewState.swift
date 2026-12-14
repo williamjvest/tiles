@@ -36,6 +36,10 @@ extension MockCameraBackend {
                                   reel: Level(1, range: 1...999, step: 1, isWritable: false))
         s.batteryPercent = 100
         s.mediaRemainingMinutes = 51
+        s.mediaSlots = [
+            MediaSlot(label: "1", remainingMinutes: 51, isActive: true),
+            MediaSlot(label: "2", remainingMinutes: 118),
+        ]
         s.latencyMilliseconds = 2
         s.monitoring = MonitoringState(outputs: [
             pyxisOutput("LCD", "LCD", on: [.lut, .zebra, .focusAssist, .frameGuides, .statusText]),
@@ -47,7 +51,7 @@ extension MockCameraBackend {
         s.look = s.monitoring?.onEverywhere(.lut)
         s.falseColor = s.monitoring?.onEverywhere(.falseColor)
         s.colorBars = Choice(false, options: [false, true])
-        s.desqueeze = Choice("None", options: ["None", "1.33x", "1.5x", "1.6x", "1.66x", "1.8x", "2.0x"])
+        s.desqueeze = Choice("Off", options: ["Off", "1.33x", "1.5x", "1.6x", "1.66x", "1.8x", "2.0x"])
         s.lut = Choice("Blackmagic Gen 5 Film to Extended Video.cube",
                        options: ["Blackmagic Gen 5 Film Look.cube", "Blackmagic Gen 5 Film to Extended Video.cube"])
         s.playback = PlaybackState(isPlaying: false, inReview: false, clipName: nil, clipNumber: 2, clipCount: 48,

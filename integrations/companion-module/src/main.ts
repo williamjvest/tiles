@@ -22,6 +22,22 @@ export type { TwccConfig } from './types.js'
 
 const DEFAULT_PORT = 51800
 
+/** Feedbacks that depend on per-camera state and must re-evaluate on every `changes` message. */
+export const CAMERA_CHANGE_FEEDBACKS = [
+	'recording',
+	'rec_unknown',
+	'rec_pending',
+	'camera_connected',
+	'camera_not_connected',
+	'field_equals',
+	'field_writable',
+	'playing',
+	'in_review',
+	'grab_still_saved',
+	'record_all_recording',
+	'record_all_pending',
+] as const
+
 export default class TwccModule extends InstanceBase<TwccTypes> {
 	private config: TwccConfig = { host: '', port: DEFAULT_PORT, token: '' }
 	private client: TwccClient | null = null
@@ -127,17 +143,7 @@ export default class TwccModule extends InstanceBase<TwccTypes> {
 			case 'changes':
 				applyChanges(this.state, msg.cameraID, msg.update, msg.removed)
 				this.setVariableValues(buildVariableValues(this.state))
-				this.checkFeedbacks(
-					'recording',
-					'rec_unknown',
-					'rec_pending',
-					'camera_connected',
-					'camera_not_connected',
-					'field_equals',
-					'field_writable',
-					'playing',
-					'in_review',
-				)
+				this.checkFeedbacks(...CAMERA_CHANGE_FEEDBACKS)
 				break
 
 			case 'pages':

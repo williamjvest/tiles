@@ -5,39 +5,26 @@ has never been on a real camera. Update it when a gap
 closes or a camera session proves something. The details live in each camera's own doc (`*-controls.md`,
 `venice.md`, `arri.md`).
 
-## ALEXA Mini (`alexa-mini-controls.md`)
+## ALEXA Mini & ALEXA Mini LF (`alexa-mini-controls.md`, `arri.md`)
+
+**ALEXA Mini LF (SUP 7.3.2) verified live over Wi-Fi + HaLow on 2026-12-13:**
+REC start/stop (0.7–0.85 s), Codex 960 GB media readout, SUP 7.3 Playback (Review/Play/Pause/Live + `GuiMode NORMAL` + Clip Skip + real clip names from `ClipTableCardB`), `SDI1Gamma`/`SDI2Gamma` per-output LUT switches, Clean Feed, SDI 2 Clone toggle, Zebra vs False Color (`…ExposureTool` + `…ExposureToolIsOn`), Color Bars, Sensor Flip, De-squeeze (`1.00` normalized to `"Off"`), AutoWB (`_OE9DCsnPEeWyY9WK027__sQ`), Look slot switching (`LookActiveSlot`) + loading installed Looks (`LookLoad` `_YHSc0AYxEempiIbrRT__HvA`), 4-channel audio meters & inputs, Grab Still to USB1 (`StillCapture` `_O_7PB58DEeO3soDVkHUpEQ`), TC Offset & TC Sync (`TCSet` `_v66coBD__EemDIpu2By7vHQ`), ProRes codec switching (0.3 s, no reload), and 4 software-reloading ARRIRAW/sensor-format switches (all reconnected cleanly in 6–9 s over HaLow).
+
+**CAP (port 5055, `_cap._tcp` Bonjour) verified live on Mini LF 2026-12-13:**
+Challenge-response auth (`0x0081`/`0x0082`, `MD5(password + challenge)`), `AddLookFile` (`0x00F0`, auto-appends `.AML`), `RenameLookFile` (`0x00F1`), `LoadLookFile` (`0x00B1`), and `GetLookFile` (`0x00F3`). Wired into Tiles' Look Files sheet (`LUTImportView` / `ArriCameraBackend: LUTImportCapable`) for uploading `.cube` (converted to ALF-2 `.aml`) or `.aml` files and renaming installed Looks.
 
 The camera offers it, Tiles doesn't:
 
-- **Switching looks.** The camera holds 3 loaded looks (`LookActiveSlot`, `Look1_Filename` to `Look3_Filename`, and
-  the commands `LookLoad` / `LookLoadByName`). Tiles shows the active one but can't switch.
-- **Timecode settings.**
-  - Free Run or Rec Run (`TCIsFreeRun`).
-  - The mode (`TCMode`: Regen, Preset, Jam Sync), with `TCRegenSource` and `TCConnectorMode`.
-  - Drop-frame (`TCCountModeIsDrop`).
-  - An offset of ±20 frames (`TCOffset`).
-- **Setting a timecode value.** `TCSet` exists under two ids, but nothing the 10/29 capture shows used it, so the
-  value it takes is unknown. It needs one camera session.
-  - The idea: a Timecode tile that sets every camera to time of day, free run, from one tap. Over the network that's
-    within a few frames: fine for matching and logging, not for sync sound.
 - **Test image per output.** The EVF, Monitor and SDI 2 have their own. The camera's own Color bars, and Tiles', use
   SDI 1's.
-- **Grab Still.** The camera grabs a frame to its SD card (an ALEXA 35: its USB-C stick), and ARRI's own network
-  protocol can fetch a frame grab. The web remote Tiles speaks hasn't shown one yet.
+- **CAP live frame grab preview (`0x0088`).** Captured in `cap-5055.pcap` on 2026-12-13, not yet wired into a preview UI.
 
-Built, never on a camera:
+Built, still needing a body with the hardware:
 
-- The iris read from an LDS lens.
-- Live (writes `GuiMode` NORMAL).
-- Clean Feed.
-- Color Bars and Sensor Flip.
-- The Clips window: clips by number, stepped to with `PlayBackSkipClip` by `PlaybackClipIndex`. Its names
-  (`ClipTableCardB`) and the page's straight-to-a-clip command need the table's shape from a camera.
-- Auto white balance: "AWB" in the WB preset tile runs the page's own AWB button's command
-  (`_4da_Ua3pEeSjhp9JjGKhGQ`, `AutoWB`, captured 2026-10-29); the Kelvin it measures follows.
-
-Untried: a Mini LF or ALEXA 35. The page script names only AMIRA (1) and ALEXA Mini (2) for
-`SystemCameraType`, so either would read as "ALEXA" with the Mini's EI, ND and output tables.
+- **LDS/LPL lens iris readout** (no LDS lens on either the 10/29 Mini or 12/13 Mini LF).
+- **Multi-body Record All across 2–3 Mini LFs over HaLow** (idle measured ~8.7 kbit/s per camera).
+- **`.cube → ALF-2 .aml` & `.cube → ALF-4 .alf4` conversion upload** (raw `.aml` CAP upload & rename verified live on Mini LF 12/13; both encoders verified byte-for-byte with 0 differing bytes against real ARRI `.aml` and official ARRI Look Library LogC4 `.alf4` files, not yet uploaded to a body from a `.cube`).
+- **ALEXA 35**: untried on a real body (`SystemCameraType` int not yet confirmed; `.alf4` look encoding & auto-detection wired).
 
 ## VENICE (`venice.md`)
 
@@ -45,8 +32,6 @@ The camera offers it, Tiles doesn't:
 
 - **AXS card slot change.** It's only an assignable function (`AXSSlotChange`). From Tiles it would mean borrowing one
   of the camera's assignable buttons: assign, press, then put the button back.
-- **Both cards on the Media tile.** Today Tiles reads both AXS cards' remaining time (`WebInfo.Media.AXSA` / `AXSB`)
-  and shows only the larger. It doesn't know which card is recording.
 - **Auto white balance.** It's only an assignable function, and `Camera.AutoWhiteBalance` reads Locked.
 - **Saving or deleting the camera's white balance presets.** Tiles can only read them.
 
@@ -59,12 +44,16 @@ Built, never on a camera:
 - Frame Lines (Line A | B) and Audio Meters per output.
 - The Clips window (`Next` / `Prev` a clip at a time by `AllClipPosition`, as a VENICE 2 did driven by its
   own page), and the Playback tile's clip number, which a VENICE 2 sends as `{"main": 6}` and Tiles read as nothing.
+- Both cards on the Media tile (`Storage.Drive.Status`, `Storage.Media.AvailableTime`, `System.Storage.recorder`,
+  and `Storage.Media.Recording`), showing both AXS/SxS slots and which is active/recording.
+- Camera warnings (`Camcorder.Status.Temperture.Error`, `Battery.Volume.Error`, `ExtIF.Error`,
+  `Firmware.MismatchError`, `Clip.Name.MismatchError`, `Warning`, and `Storage.Media.File.Status` / `WriteProtected`)
+  wired to `CameraState.alerts`, plus DC power source (`System.Battery.Active.Type`) wired to `CameraState.powerSource`.
 
 ## FX6 (`fx6-controls.md`)
 
 The camera offers it, Tiles doesn't:
 
-- Slow shutter (`0xD014` / `0xD015`).
 - Push autofocus: it doesn't list Push Auto Focus (`0xD05E`). An assignable button set to Push AF would do it.
 - Touch focus (`0xD2E4`, though there's no picture to touch).
 - Scene files.
@@ -79,6 +68,7 @@ The camera won't allow it remotely:
 
 Built, never on a camera:
 
+- Slow shutter (`0xD014` on/off and `0xD015` accumulated frames 2–64, Slow Shutter tile + `SLS` readout on Shutter tile).
 - Setting AF / MF (`0xD007`). With the 24 mm AF lens it read MF and display-only (the lens's own switch, most
   likely), so the AF / MF tile shows it grayed.
 - The AF Settings window (`0xD060`–`0xD062`, `0xE084`, area `0xD22C` display-only with that lens).
@@ -108,7 +98,7 @@ The camera offers it, Tiles doesn't:
   assigned.
 - The Flexible Spot's position (`0xE079`; without a picture there's nothing to aim it by) and Auto Focus Hold
   (`0xD091`).
-- Slow shutter, touch focus and scene files, as on the FX6.
+- Touch focus and scene files, as on the FX6.
 - About 70 codes not yet named (`fixtures/fx5-dump-2026-11-14.txt`).
 
 The camera won't allow it remotely:
@@ -136,7 +126,6 @@ The camera offers it, Tiles doesn't:
 
 - The assignable buttons.
 - ECS.
-- Slow shutter frames.
 - Stabiliser settings.
 - Touch operation.
 - Autofocus: AF / MF (`0xD007`) read MF and display-only with the lens it had, and it lists no push. Untried with an
@@ -149,8 +138,11 @@ The camera won't allow it remotely:
 - Live view.
 - Writing OSD Image Mode. Never do it: it kills the session until the camera is power-cycled.
 
-Built, never on a camera: the battery in minutes when Battery Remain Display Unit `0xD037` is set to minutes
-(Battery Remaining in Minutes `0xD038`; a BURANO and an FX6 list it, an FX5 doesn't).
+Built, never on a camera:
+
+- The battery in minutes when Battery Remain Display Unit `0xD037` is set to minutes (Battery Remaining in Minutes
+  `0xD038`; a BURANO and an FX6 list it, an FX5 doesn't).
+- Slow shutter (`0xD014` on/off and `0xD015` accumulated frames 2–64).
 
 ## FX3 (`fx3-controls.md`)
 
@@ -182,14 +174,21 @@ Built, needing a camera to prove:
 
 ## Across every camera
 
-- **The camera's own warnings** (`CameraState.alerts`, red on the Label tile): a Sony's overheating
-  (`0xD251`) and cards in trouble. Not yet fed by the other makes: an ALEXA's `MessageEvent…` variables, a
-  Blackmagic's battery `statusFlags` ("Battery Is Critically Low"), a VENICE's.
-- **What powers the camera** (`CameraState.powerSource` on the Battery tile): a Sony's USB, dummy battery, DC and PoE;
-  a Blackmagic's DC input, USB, PoE and fiber. A VENICE on DC isn't known (its percentage reads -1 when it shows volts;
-  with no battery, untried); an ALEXA's DC reads as its volts.
-- **Media from both cards**: a Sony now reads slot B when A has none; a VENICE still shows the larger AXS card, an
-  ALEXA the selected one.
+- **The camera's own warnings** (`CameraState.alerts`, red on the Label tile): a Sony PTP's overheating
+  (`0xD251`) and cards in trouble; a VENICE's temperature (`Camcorder.Status.Temperture.Error`), battery/voltage
+  (`Battery.Volume.Error`), AXS-R7 interface/firmware errors, mounted card trouble (`Storage.Media.File.Status` /
+  `WriteProtected`), clip-name mismatch, and generic warning; a Blackmagic's battery `statusFlags` ("Battery Is
+  Critically Low" → "Battery critical", "Battery Percentage Is Low" / "Battery Voltage Is Low" → "Low battery",
+  suppressed while charging); and an ALEXA Mini's temperature, recording/media failure `MessageEvent…`, low battery
+  (`Bat…State`), card trouble (`Card…Status` / EOL), and high fan noise warnings.
+- **What powers the camera** (`CameraState.powerSource` on the Battery tile): a Sony PTP's USB, dummy battery, DC and PoE;
+  a VENICE's DC (`System.Battery.Active.Type`, untried on a body without a battery); a Blackmagic's DC input, USB, PoE
+  and fiber; an ALEXA's DC reads as its volts.
+- **Media from both cards** (`CameraState.mediaSlots`, shown on `MediaTile`): Sony PTP (A/B via `0xD248`/`0xD24A` and
+  `0xD256`/`0xD258`), VENICE 2 (AXS A/B & SxS via `Storage.Drive.Status`, `Storage.Media.AvailableTime`,
+  `System.Storage`, `Storage.Media.Recording`), ALEXA (A/B + `CardBIsSelected`), and Blackmagic REST (`/media/workingset`
+  with `activeDisk`). Active and recording slots are highlighted on the tile (Sony PTP does not report which of two
+  inserted slots is active).
 
 - **Autofocus** (push AF and switching autofocus on, on every camera that has autofocus). Push where
   the camera has one: a Blackmagic camera's one-shot (its REST API has no continuous autofocus, only `doAutoFocus`) and
@@ -206,4 +205,3 @@ Built, needing a camera to prove:
 - **White balance presets.** They're the same six everywhere (`WhiteBalancePresets`). Change the list
   there, and only there.
 - **Timecode.** A tile that sets every camera to time of day at once (see ALEXA Mini).
-- **Media.** One tile showing both cards, and which is recording, on every camera with two slots.

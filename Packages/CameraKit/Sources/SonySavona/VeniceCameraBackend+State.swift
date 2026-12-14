@@ -193,12 +193,55 @@ extension VeniceCameraBackend {
         // VENICE 2 reads -1 here while its battery display is in volts: no percentage then, rather than 0 %.
         state.batteryPercent = plain(.battery)?.number.flatMap { $0 < 0 ? nil : Int(min($0, 100)) }
         state.batteryVolts = values[Self.batteryVolts]?.unwrapped.number.flatMap { $0 > 0 ? ($0 * 10).rounded() / 10 : nil }
-        // One entry per slot on VENICE 2 ({"media.5": 2770, the empty ones 0}): the slot that has time left.
+        // Power source (PowerStatusConverter.js): "Battery" is normal battery power (nil); "DC" (or another external
+        // source) shows on the Battery tile alongside or in place of volts.
+        state.powerSource = switch values[Self.batteryType]?.unwrapped.string {
+        case nil, "", "Battery", "Unknown": nil
+        case "DC": "DC"
+        case let other?: other
+        }
+        // One entry per slot on VENICE 2 (media.4 = AXS A, media.5 = AXS B, media.1 = SxS A, media.2 = SxS B;
+        // Storage.Media.AvailableTime is seconds). System.Storage.recorder names the active target(s), and
+        // Storage.Media.Recording names which slot(s) are rolling ("Recording").
         let mediaValue = plain(.mediaTime)
-        if let media = mediaValue?.number ?? mediaValue?.map?.values.compactMap(\.number).max() {
-            // Storage.Media.AvailableTime is seconds: the VENICE 2's 2770 was a part-used AXS card's 46 minutes (2770
-            // minutes would be 46 hours). It was read as minutes under 1000, so a card's last 16 minutes showed as up to
-            // 1000 minutes, just when the low-media warning matters (the 11/14 sweep).
+        if let timeMap = mediaValue?.map {
+            let statusMap = values[Self.driveStatus]?.map
+            let recMap = values[Self.mediaRecording]?.map
+            let recorders = Set(values[Self.systemStorage]?.map?["recorder"]?.array?.compactMap(\.string) ?? [])
+            let axsMounted = ["media.4", "media.5"].contains { key in
+                statusMap?[key]?.string == "Mounted"
+                    || (statusMap == nil && ((timeMap[key]?.number ?? 0) > 0 || recorders.contains(key)))
+            }
+            let slotDefs: [(key: String, label: String)] = [
+                ("media.4", "A"), ("media.5", "B"),
+                ("media.1", axsMounted ? "S1" : "A"), ("media.2", axsMounted ? "S2" : "B"),
+            ]
+            var slots: [MediaSlot] = []
+            for def in slotDefs {
+                let mounted: Bool
+                if let statusMap {
+                    mounted = statusMap[def.key]?.string == "Mounted"
+                } else {
+                    mounted = (timeMap[def.key]?.number ?? 0) > 0 || recorders.contains(def.key)
+                }
+                guard mounted, let secs = timeMap[def.key]?.number, secs >= 0 else { continue }
+                let active = recorders.contains(def.key)
+                let rolling = recMap?[def.key]?.string == "Recording"
+                    || (active && state.recording.state == .recording)
+                slots.append(MediaSlot(label: def.label, remainingMinutes: Int(secs / 60),
+                                       isActive: active, isRecording: rolling))
+            }
+            if slots.count == 1 && !slots[0].isActive && recorders.isEmpty {
+                slots[0].isActive = true
+                if state.recording.state == .recording { slots[0].isRecording = true }
+            }
+            state.mediaSlots = slots
+            if let primary = slots.first(where: \.isActive)?.remainingMinutes ?? slots.map(\.remainingMinutes).max() {
+                state.mediaRemainingMinutes = primary
+            } else if let maxSecs = timeMap.values.compactMap(\.number).max() {
+                state.mediaRemainingMinutes = Int(maxSecs / 60)
+            }
+        } else if let media = mediaValue?.number {
             state.mediaRemainingMinutes = Int(media / 60)
         }
 
@@ -413,6 +456,95 @@ extension VeniceCameraBackend {
         state.userFrameLinesA = userFrameLines(Self.userFrameA)
         state.userFrameLinesB = userFrameLines(Self.userFrameB)
         applyMeters()
+
+        let beforeAlerts = state.alerts
+        state.alerts = buildAlerts()
+        for alert in state.alerts where !beforeAlerts.contains(alert) {
+            ActivityLog.shared.note(host, alert)
+        }
+    }
+
+    /// Camera warnings surfaced on the Label tile (`CameraState.alerts`): temperature (`Camcorder.Status.Temperture.Error`),
+    /// battery/voltage (`Camcorder.Status.Battery.Volume.Error`), AXS-R7 external recorder interface/firmware errors,
+    /// mounted media trouble (`Storage.Media.File.Status` / `WriteProtected`), clip-name mismatch, and generic warning.
+    func buildAlerts() -> [String] {
+        var out: [String] = []
+
+        // Temperature: {"cam": "Normal"|"Over", "Imager": "Normal"|"Over", "RR": "Normal"|"Over"}.
+        if let temp = values[Self.statusTemperatureError]?.map {
+            if temp["cam"]?.string == "Over" || temp["Imager"]?.string == "Over" {
+                out.append("Overheating")
+            }
+            if temp["RR"]?.string == "Over" {
+                out.append("Recorder overheating")
+            }
+        }
+
+        // Power / battery level: {"cam": "Normal"|"NearEnd"|"End"}.
+        let isDC = state.powerSource == "DC"
+        switch values[Self.statusBatteryError]?.map?["cam"]?.string ?? values[Self.statusBatteryError]?.unwrapped.string {
+        case "End":
+            out.append(isDC ? "Voltage critical" : "Battery critical")
+        case "NearEnd":
+            out.append(isDC ? "Low voltage" : "Low battery")
+        default:
+            break
+        }
+
+        // External recorder (AXS-R7) interface and firmware errors.
+        if values[Self.statusExtIFError]?.map?["RR"]?.bool == true
+            || values[Self.statusExtIFError]?.unwrapped.bool == true {
+            out.append("Recorder interface error")
+        }
+        if values[Self.statusFirmwareMismatch]?.map?["RR"]?.bool == true
+            || values[Self.statusFirmwareMismatch]?.unwrapped.bool == true {
+            out.append("Recorder firmware mismatch")
+        }
+
+        // Card trouble per mounted slot (matching mediaSlots labels: A/B for AXS, S1/S2 or A/B for SxS).
+        let driveMap = values[Self.driveStatus]?.map
+        let fileMap = values[Self.mediaFileStatus]?.map
+        let protectMap = values[Self.mediaWriteProtected]?.map
+        if fileMap != nil || protectMap != nil {
+            let axsMounted = ["media.4", "media.5"].contains { key in
+                driveMap?[key]?.string == "Mounted"
+                    || (driveMap == nil && ((values[Self.mediaFileStatus]?.map?[key]?.string ?? "Normal") != "Normal"
+                                            || protectMap?[key]?.bool == true))
+            }
+            let slotDefs: [(key: String, label: String)] = [
+                ("media.4", "A"), ("media.5", "B"),
+                ("media.1", axsMounted ? "S1" : "A"), ("media.2", axsMounted ? "S2" : "B"),
+            ]
+            for def in slotDefs {
+                if let driveMap, driveMap[def.key]?.string != "Mounted" { continue }
+                var cardAlert: String?
+                if let status = fileMap?[def.key]?.string, !status.isEmpty, status != "Normal" {
+                    switch status {
+                    case "ManagementAreaDamaged": cardAlert = "Card \(def.label): database error"
+                    case "ReadOnly": cardAlert = "Card \(def.label): read-only"
+                    default: cardAlert = "Card \(def.label): error"
+                    }
+                }
+                if let cardAlert { out.append(cardAlert) }
+                if protectMap?[def.key]?.bool == true, cardAlert != "Card \(def.label): read-only" {
+                    out.append("Card \(def.label): write-protected")
+                }
+            }
+        }
+
+        if values[Self.statusClipNameMismatch]?.map?["cam"]?.bool == true
+            || values[Self.statusClipNameMismatch]?.unwrapped.bool == true {
+            out.append("Clip name mismatch")
+        }
+
+        // Generic warning fallback when no specific warning above explains it.
+        if out.isEmpty,
+           values[Self.statusWarning]?.map?["cam"]?.bool == true
+            || values[Self.statusWarning]?.unwrapped.bool == true {
+            out.append("Camera warning")
+        }
+
+        return out
     }
 
     /// One frame line set's user frame lines, from its two switches; Off / On where the camera has only the first.

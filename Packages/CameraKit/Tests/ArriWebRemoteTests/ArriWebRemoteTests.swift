@@ -811,3 +811,135 @@ private func waitFor(seconds: Double = 4, _ condition: @escaping @Sendable () ->
     await backend.disconnect()
 }
 
+/// ALEXA Mini LF (SUP 7.3): SystemCameraType 3 names "ALEXA Mini LF", SDI1Gamma/SDI2Gamma map to per-output LUT
+/// switches while EVFGamma (Standard/Lifted) and helper bools (*IsPossible, *Equals*) are ignored, and the SUP 7.3
+/// AutoWB / SensorFormatPrep / MediaCodecPrep command IDs are preferred over unrelated duplicates.
+@Test func miniLFModelGammaAndCommandIDs() throws {
+    #expect(ArriTables.modelName(cameraType: 3) == "ALEXA Mini LF")
+    let script = """
+        x.SDI1Gamma={type:"Processing",name:"SDI1Gamma"};
+        x.SDI2Gamma={type:"Processing",name:"SDI2Gamma"};
+        x.EVFGamma={type:"EVFGamma",name:"EVFGamma"};
+        x.EVFMonitorPathProcessing={type:"Processing",name:"EVFMonitorPathProcessing"};
+        e={Processing:["LOGC","LOOK","ALEXA_CLASSIC"],EVFGamma:["STANDARD","HIGH"]};
+        i18n.en.ENUM_Processing_LOGC="Log C";
+        i18n.en.ENUM_Processing_LOOK="Look";
+        i18n.en.ENUM_Processing_ALEXA_CLASSIC="ALEXA Classic 709";
+        i18n.en.ENUM_EVFGamma_STANDARD="Standard";
+        i18n.en.ENUM_EVFGamma_HIGH="Lifted";
+        """
+    let catalog = ArriEnumCatalog(javascript: script)
+    let snapshot = ArriSnapshot(
+        id: 1,
+        variables: [
+            "SystemCameraType": ArriVariable(value: .number(3), type: "int"),
+            "SDI1Gamma": ArriVariable(value: .number(1), type: "enumint", min: 0, max: 2, flags: [3, 3, 3]),
+            "SDI2Gamma": ArriVariable(value: .number(0), type: "enumint", min: 0, max: 2, flags: [3, 3, 3]),
+            "SDI2GammaIsPossible": ArriVariable(value: .bool(true), type: "bool"),
+            "SDI2GammaEqualsSDI1": ArriVariable(value: .bool(false), type: "bool"),
+            "EVFGamma": ArriVariable(value: .number(0), type: "enumint", min: 0, max: 1, flags: [3, 3]),
+            "EVFMonitorPathProcessing": ArriVariable(value: .number(1), type: "enumint", min: 0, max: 2, flags: [3, 3, 3]),
+        ],
+        commands: [
+            "_0000000000000000000000": "AutoWB",
+            "_OE9DCsnPEeWyY9WK027__sQ": "AutoWB",
+        ]
+    )
+    let reading = ArriReading(snapshot: snapshot, catalog: catalog)
+    #expect(reading.modelText == "ALEXA Mini LF")
+    #expect(reading.autoWhiteBalanceID == "_OE9DCsnPEeWyY9WK027__sQ")
+    let sdi1 = reading.outputs.first { $0.id == "Sdi1" }
+    let sdi2 = reading.outputs.first { $0.id == "Sdi2" }
+    let evf = reading.outputs.first { $0.id == "Evf" }
+    #expect(sdi1?.switches[.lut]?.variable == "SDI1Gamma")
+    #expect(sdi1?.switches[.lut]?.on == .number(1))
+    #expect(sdi1?.switches[.lut]?.off == .number(0))
+    #expect(sdi2?.switches[.lut]?.variable == "SDI2Gamma")
+    #expect(evf?.switches[.lut]?.variable == "EVFMonitorPathProcessing", "EVFGamma (Standard/Lifted) must not override LUT")
+}
+
+@Test func miniLFSensorFormatPrepIDIsPreferred() async throws {
+    let mode: [String: Any] = ["value": 0, "type": "enumint", "min": 0, "max": 2, "properties": [3, 3, 3], "readonly": 0]
+    let fake = FakeArriCamera(
+        extra: ["SensorModePrepare": mode],
+        extraCommands: [
+            "_0000000000000000000000": "SensorFormatPrep",
+            "_RY6YVAtrEemrL6DFDoqFYw": "SensorFormatPrep",
+        ]
+    )
+    try await fake.start()
+    defer { fake.stop() }
+    let (backend, _, listening) = try await connected(fake)
+    defer { listening.cancel() }
+    await backend.send(.setResolution("16:9 HD"))
+    #expect(await waitFor { fake.sets.contains { ($0["SensorMode"] as? Int) == 2 } })
+    let call = fake.calls.first { ($0["command"] as? String) == "_RY6YVAtrEemrL6DFDoqFYw" }
+    #expect((call?["set"] as? [String: Any])?["SensorModePrepare"] as? Int == 2)
+    await backend.disconnect()
+}
+
+/// Mini LF SUP 7.3: installed looks (`LooksInstalledTable`) load via `LookLoad`, exposure tool switches both
+/// `*ExposureTool` (Zebra vs False Color) and `*ExposureToolIsOn`, audio meters & inputs map to `AudioChannel`,
+/// `StillCapture` exposes Grab Still when USB1 is OK, and `TCSet` syncs timecode to the camera's clock.
+@Test func miniLFInstalledLooksExposureToolAudioStillAndTCSync() async throws {
+    let script = """
+        x.SDI1ExposureTool={type:"ExposureTool",name:"SDI1ExposureTool"};
+        x.AudioRec1Input={type:"AudioInput",name:"AudioRec1Input"};
+        x.USB1Status={type:"USBStatus",name:"USB1Status"};
+        e={ExposureTool:["ZEBRA","FALSECOLOR1"],AudioInput:["OFF","LINE_L","MIC_L"],USBStatus:["NA","ERR","OK"]};
+        i18n.en.ENUM_ExposureTool_ZEBRA="Zebra";
+        i18n.en.ENUM_ExposureTool_FALSECOLOR1="False Color";
+        i18n.en.ENUM_AudioInput_OFF="Off";
+        i18n.en.ENUM_AudioInput_LINE_L="Line In L";
+        i18n.en.ENUM_AudioInput_MIC_L="Internal Mic L";
+        i18n.en.ENUM_USBStatus_OK="OK";
+        """
+    let catalog = ArriEnumCatalog(javascript: script)
+    let looksJSON = #"[[3,false,false,"ARRI 709.AML",0,0],[7,true,false,"Alexa 250D.aml",0,0]]"#
+    let clipsJSON = #"[[84,3,23.976,0,3,false,8,8,0,16,22,11,7,false,"A006C001_261213_RNMJ.mxf"]]"#
+    let snapshot = ArriSnapshot(
+        id: 1,
+        variables: [
+            "SystemCameraType": ArriVariable(value: .number(3), type: "int"),
+            "LookActiveSlot": ArriVariable(value: .number(0), type: "int"),
+            "Look1_Filename": ArriVariable(value: .string("ARRI 709.AML"), type: "string", readOnly: true),
+            "LooksInstalledTable": ArriVariable(value: .other(looksJSON), type: "array", readOnly: true),
+            "FilesInstalledTableVersion": ArriVariable(value: .number(3), type: "int", readOnly: true),
+            "SDI1ExposureToolIsOn": ArriVariable(value: .bool(true), type: "bool"),
+            "SDI1ExposureTool": ArriVariable(value: .number(1), type: "enumint", min: 0, max: 1, flags: [3, 3]),
+            "AudioIsOn": ArriVariable(value: .bool(true), type: "bool"),
+            "AudioRec1LevelPeak": ArriVariable(value: .number(-25), type: "int", readOnly: true),
+            "AudioRec2LevelPeak": ArriVariable(value: .number(-50), type: "int", readOnly: true),
+            "AudioRec1Input": ArriVariable(value: .number(1), type: "enumint", min: 0, max: 2, flags: [3, 3, 3]),
+            "USB1Status": ArriVariable(value: .number(2), type: "enumint", min: 0, max: 2, readOnly: true, flags: [3, 3, 3]),
+            "PlaybackMediumActive": ArriVariable(value: .number(2), type: "enumint"),
+            "PlaybackClipIndex": ArriVariable(value: .number(0), type: "int"),
+            "ClipCountCardB": ArriVariable(value: .number(1), type: "int"),
+            "ClipTableCardB": ArriVariable(value: .other(clipsJSON), type: "array", readOnly: true),
+            "MajorState": ArriVariable(value: .number(3), type: "enumint"),
+            "GuiMode": ArriVariable(value: .number(2), type: "enumint"),
+        ],
+        commands: [
+            "_YHSc0AYxEempiIbrRT__HvA": "LookLoad",
+            "_O_7PB58DEeO3soDVkHUpEQ": "StillCapture",
+            "_v66coBD__EemDIpu2By7vHQ": "TCSet",
+        ]
+    )
+    let reading = ArriReading(snapshot: snapshot, catalog: catalog)
+    var state = CameraState()
+    reading.apply(to: &state, host: "192.0.2.178")
+    #expect(state.lut?.options == ["ARRI 709", "Alexa 250D"])
+    #expect(state.lut?.isWritable == true)
+    let sdi1 = try #require(state.monitoring?.outputs.first { $0.id == "Sdi1" })
+    #expect(sdi1.overlays[.falseColor]?.value == true, "tool=False Color and IsOn=true")
+    #expect(sdi1.overlays[.zebra]?.value == false, "tool=False Color so Zebra reads off")
+    #expect(state.audioMeterCount == 2)
+    #expect(state.audioMeters == [0.5, 0.0])
+    #expect(state.audioChannels.first?.input?.value == "Line In L")
+    #expect(state.canGrabStill == true)
+    #expect(state.timecodeSettings?.canSetTimecode == true)
+    #expect(state.playback?.clipName == "A006C001_261213_RNMJ.mxf")
+}
+
+
+

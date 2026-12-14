@@ -1,4 +1,5 @@
 import type { CompanionVariableDefinitions, CompanionVariableValues } from '@companion-module/base'
+import { recordAllSummary } from './state.js'
 import type { TwccState } from './state.js'
 import { ALL_FIELD_NAMES } from './protocol.js'
 import { BOOL_FIELDS } from './actions.js'
@@ -30,9 +31,16 @@ export function buildVariableDefinitions(state: TwccState): CompanionVariableDef
 		defs[`${p}_pb_position`] = { name: `Camera ${p} — Playback position (m:ss)` }
 		defs[`${p}_pb_duration`] = { name: `Camera ${p} — Playback duration (m:ss)` }
 		defs[`${p}_pb_mode`] = { name: `Camera ${p} — Playback mode (live/review)` }
+		// Still grab
+		defs[`${p}_can_grab_still`] = { name: `Camera ${p} — Can grab still (true/false)` }
+		defs[`${p}_last_still_saved`] = { name: `Camera ${p} — Last still saved (true/false)` }
+		defs[`${p}_last_still`] = { name: `Camera ${p} — Last still status` }
 	}
 
 	defs['current_page'] = { name: 'Current Page Name' }
+	defs['page_rec_rolling'] = { name: 'Current Page — Rolling Camera Count' }
+	defs['page_rec_total'] = { name: 'Current Page — Total Camera Count' }
+	defs['page_rec_status'] = { name: 'Current Page — Record All Status' }
 	defs['radio_bars'] = { name: 'Radio Link Bars (0.0–1.0)' }
 	defs['halow_signal_dbm'] = { name: 'HaLow Signal dBm (first node)' }
 	defs['locked'] = { name: 'App Controls Locked (true/false)' }
@@ -95,10 +103,27 @@ export function buildVariableValues(state: TwccState): CompanionVariableValues {
 		vals[`${p}_pb_position`] = formatPlaybackTime(pb?.position)
 		vals[`${p}_pb_duration`] = formatPlaybackTime(pb?.duration)
 		vals[`${p}_pb_mode`] = asText(cam.fields.playbackMode?.value)
+		// Still grab
+		vals[`${p}_can_grab_still`] = String(Boolean(cam.canGrabStill))
+		vals[`${p}_last_still_saved`] = cam.lastStill ? String(cam.lastStill.saved) : ''
+		vals[`${p}_last_still`] = cam.lastStill
+			? cam.lastStill.saved
+				? 'Saved'
+				: (cam.lastStill.message ?? 'Not saved')
+			: ''
 	}
 
 	const currentPage = state.currentPageId ? state.pages.get(state.currentPageId) : undefined
+	const recAll = recordAllSummary(state)
 	vals['current_page'] = currentPage?.name ?? ''
+	vals['page_rec_rolling'] = String(recAll.rolling.length)
+	vals['page_rec_total'] = String(recAll.total)
+	vals['page_rec_status'] =
+		recAll.reachable.length === 0
+			? '—'
+			: recAll.rolling.length > 0
+				? `${recAll.rolling.length}/${recAll.total}`
+				: 'IDLE'
 	vals['radio_bars'] = state.radio ? String(state.radio.bars) : ''
 	vals['halow_signal_dbm'] =
 		state.radio?.haLow && state.radio.haLow.length > 0 ? String(state.radio.haLow[0].signalDBm) : ''

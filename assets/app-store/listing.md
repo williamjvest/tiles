@@ -13,6 +13,11 @@ the network, a USB-C cable, Bluetooth or a Wi-Fi HaLow mesh.
 subtitle]:
 fx3,fx30,fx6,fx2,fx5,burano,venice,alexa,pyxis,ursa,lut,timecode,dit,multicam,false color,halow,cine
 
+**What's New** [4000; each version after 1.0, the version's own, a line per change]:
+> Record All: one REC button that starts or stops every camera on the page, with each camera's state under it.
+> VoiceOver reads every tile: each control by name, which setting is chosen, and the battery, card time and latency in
+> words.
+
 **Description** [4000]:
 
 > Tiles puts a cinema camera's controls on a page of tiles you lay out yourself, on iPad, iPhone and Mac. Run one

@@ -173,10 +173,23 @@ color) is pressed only when the camera says it's in the other state. Two shared 
 `MonitorOutput.follows` (an output the camera shows the same as another's; its overlays are that one's, grayed) and
 `CameraState.offersFalseColorLUTSwap` (off where the LUT reaches every output and a recording, VENICE and ARRI, so the
 LUT tile's FX3-style False Color swap doesn't). `ArriCameraBackend` reads `all.cgi` once, holds `update.cgi?id=` open
-for changes (paced to `trafficBudget`, falling back to `all.cgi` polling), writes with `set.cgi` in order, and runs REC
-and playback with `call.cgi`. Add Camera tells them apart by asking the address (`SonyRemoteProbe`, `ArriRemoteProbe`).
-The VENICE backend was reworked against a real VENICE 2 on 2026-10-23 and is tested against an in-process copy of it
-(`FakeVeniceCamera`); the ARRI one hasn't met a camera yet (docs/venice.md, docs/arri.md).
+for changes (paced to `trafficBudget`, falling back to `all.cgi` polling), writes with `set.cgi` in order, runs REC
+and playback with `call.cgi`, and uses short-lived CAP sessions on TCP 5055 (`ArriCAPClient` + `ArriLookFile`) to
+upload `.cube` (encoded to ALF-2 `.aml` or ALF-4 `.alf4`) and native ARRI Looks or rename user Looks. Add Camera
+discovers ARRI bodies via `_cap._tcp` Bonjour (`ArriAdverts`) and HaLow DHCP leases, and tells Sony/ARRI apart by
+probing the address (`SonyRemoteProbe`, `ArriRemoteProbe`). The VENICE backend was reworked against a real VENICE 2 on
+2026-10-23 (`FakeVeniceCamera`); the ARRI backend was verified on an ALEXA Mini (SUP 6.1.2) and an ALEXA Mini LF
+(SUP 7.3.2 over HaLow, 2026-12-13, `FakeArriCamera` + `FakeCAPServer`; docs/venice.md, docs/arri.md).
+
+## Single-client coordination
+
+ARRI Web Remote and Blackmagic REST allow multiple simultaneous Tiles devices on the same network. Sony PTP-IP
+(FX3/FX30/FX5/FX6/BURANO over Wi-Fi/LAN) and Sony VENICE accept only one active controller at a time.
+`SingleClientLease` (`Packages/CameraKit/Sources/CameraCore/SingleClientLease.swift`) advertises connected single-client
+camera hosts over Bonjour (`_tiles-lease._tcp` TXT record) while the app is in the foreground. A second Tiles instance
+on the same network spots the lease and pauses in `ConnectionState.inUse` (no auto-retry tug-of-war; Sony `Init_Fail(.busy)`
+and second-client session drops pause in `.inUse` too). Releasing or backgrounding the first device lets the second
+connect automatically, or tapping **Take Over** sends a clean `TILES-LEASE 1 RELEASE` handoff to the holding device first.
 
 ## HaLow nodes
 

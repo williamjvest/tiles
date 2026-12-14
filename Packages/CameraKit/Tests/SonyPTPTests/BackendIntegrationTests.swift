@@ -720,6 +720,29 @@ struct BackendIntegrationTests {
         #expect(failed?.recording.state == .idle)
         #expect(Date().timeIntervalSince(sent) < 2)  // recConfirmTimeout is 3 s
     }
+
+    @Test("Init_Fail(.busy) pauses the backend in .inUse so Tiles does not hammer a busy Sony camera",
+          .timeLimit(.minutes(1)))
+    func busyInitEntersInUse() async throws {
+        let cam = FakePTPIPCamera()
+        cam.config.busyInit = true
+        try await cam.start()
+        defer { cam.stop() }
+
+        var cfg = SonyBackendConfig()
+        cfg.transport.connectTimeout = 5
+        let backend = makeBackend(host: "127.0.0.1", port: cam.port, config: cfg)
+        let t = Task.detached { await backend.connect() }
+        defer { t.cancel() }
+
+        let state = await collectUntil(backend: backend, timeout: 10) {
+            if case .inUse = $0.connection { return true } else { return false }
+        }
+        guard case .inUse(let reason)? = state?.connection else {
+            Issue.record("expected .inUse, got \(String(describing: state?.connection))"); return
+        }
+        #expect(reason.lowercased().contains("another controller"))
+    }
 }
 
 // MARK: - EADDRINUSE: a retry names its own local port

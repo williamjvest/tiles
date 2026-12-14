@@ -10,6 +10,7 @@ docs/images/*.jpg.
 
 Needs Pillow (with raqm, for kerning) and the SF Pro fonts in /Library/Fonts. Builds dashboard-snapshot first.
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -90,15 +91,22 @@ HEADLINE, SUBHEAD, EDGE = (255, 255, 255), (152, 152, 159), (58, 58, 62)
 CARD, CARD_SHADOW = (242, 244, 247), (16, 22, 34)
 
 
-def snapshot(binary, device, settings, mode, path):
-    """The app between the system's edges, at the device's scale."""
+def snapshot_job(device, settings, mode, path):
+    """Build one dashboard-snapshot --batch job dict."""
     width, height = device["screen"]
     height -= device["top"] + device["bottom"]
-    env = dict(os.environ, CC_SNAPSHOT_SHOWCASE="1", CC_SNAPSHOT_SCALE=str(device["scale"]),
+    env = dict(CC_SNAPSHOT_SHOWCASE="1", CC_SNAPSHOT_SCALE=str(device["scale"]),
                **{f"CC_SNAPSHOT_{key}": value for key, value in settings.items()})
-    subprocess.run([str(binary), str(path), str(width), str(height), "", mode], env=env, check=True,
+    return dict(output=str(path), width=width, height=height, mode=mode, env=env)
+
+
+def run_batch(binary, jobs):
+    """Render every queued screenshot in a single dashboard-snapshot process."""
+    if not jobs:
+        return
+    payload = "\n".join(json.dumps(job) for job in jobs) + "\n"
+    subprocess.run([str(binary), "--batch", "-"], input=payload.encode(), check=True,
                    stdout=subprocess.DEVNULL)
-    return Image.open(path).convert("RGB")
 
 
 def screen_image(device, app):
@@ -218,12 +226,23 @@ def main():
     wanted = sys.argv[1:] or [*DEVICES, "readme"]
     subprocess.run(["swift", "build", "--product", "dashboard-snapshot"], cwd=PACKAGE, check=True,
                    stdout=subprocess.DEVNULL)
-    binary = PACKAGE / ".build/debug/dashboard-snapshot"
+    bin_dir = subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=PACKAGE, text=True).strip()
+    binary = pathlib.Path(bin_dir) / "dashboard-snapshot"
     with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = pathlib.Path(tmp)
+        jobs = []
+        if "readme" in wanted:
+            for file, name, settings, mode, _ in README:
+                jobs.append(snapshot_job(DEVICES[name], settings, mode, tmp_dir / f"readme-{file}.png"))
+        for name in (n for n in wanted if n in DEVICES):
+            for slug, _, _, settings, mode in SHOTS[name]:
+                jobs.append(snapshot_job(DEVICES[name], settings, mode, tmp_dir / f"{name}-{slug}.png"))
+        run_batch(binary, jobs)
+
         if "readme" in wanted:
             for file, name, settings, mode, width in README:
                 device = DEVICES[name]
-                app = snapshot(binary, device, settings, mode, pathlib.Path(tmp) / f"readme-{file}.png")
+                app = Image.open(tmp_dir / f"readme-{file}.png").convert("RGB")
                 screen = screen_image(device, app)
                 factor = width / screen.width
                 screen = screen.resize((width, round(screen.height * factor)), Image.LANCZOS)
@@ -235,7 +254,7 @@ def main():
             device = DEVICES[name]
             (OUT / name).mkdir(parents=True, exist_ok=True)
             for n, (slug, headline, subhead, settings, mode) in enumerate(SHOTS[name], 1):
-                app = snapshot(binary, device, settings, mode, pathlib.Path(tmp) / f"{name}-{slug}.png")
+                app = Image.open(tmp_dir / f"{name}-{slug}.png").convert("RGB")
                 image = compose(device, screen_image(device, app), headline, subhead)
                 path = OUT / name / f"{n}-{slug}.png"
                 image.save(path, optimize=True)

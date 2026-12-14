@@ -97,6 +97,10 @@ enum ArriCLI {
             guard !MediaSafety.refuses(command + " " + json) else { print(MediaSafety.refusal(command + " " + json)); continue }
             let id = reading?.snapshot.commands[command] != nil ? command : reading?.snapshot.commandIDs(named: command).first
             guard let id else { print("no command \(command) (ids: \(reading?.snapshot.commands.values.sorted().joined(separator: ", ") ?? ""))"); continue }
+            if let resolvedName = reading?.snapshot.commands[id], MediaSafety.refuses(resolvedName) {
+                print(MediaSafety.refusal("\(command) (\(resolvedName))"))
+                continue
+            }
             let values = ((try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:])
                 .mapValues { ArriValue(json: $0) }
             do {

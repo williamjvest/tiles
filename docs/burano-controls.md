@@ -15,6 +15,7 @@ not ticked wasn't tried. Captures: `fixtures/burano-*-2026-10-27.*`; the mapping
 | Shutter angle | `0xD00E` | 180° | ✓ | UINT32 × 1000; 19 values 5.6°–360°. Display-only in speed mode. |
 | Shutter speed | `0xD016` value, `0xD017` current | 1/60, 1/48 | ✓ | UINT64 num/den. 15 values 1/24–1/8000. `0xD016` is the speed-mode value (kept while in angle); `0xD017` is the exposure now. |
 | ECS | `0xE006` on/off, `0xE007` number, `0xE008` frequency | Off | — | On: Shutter Mode Status `0xD011` goes 0x04 ECS, angle and slow shutter go display-only, `0xD017` reads 60 Hz (set and put back). Not in Tiles. |
+| Slow shutter | `0xD014` on/off, `0xD015` frames | Off, 2 fr | built, untried | 0x01 OFF / 0x02 ON (`0xD014`, display-only in angle mode), frames 2–8 (`0xD015`). Slow Shutter tile (Add Tile); the Shutter tile shows "SLS N fr" while it's on. |
 | ND on/off | `0xD018` | On | ✓ | 0x01 OFF (Clear), 0x02 ON. |
 | ND density | `0xD14F` | 0.6 | ✓ fixed | OD × 100. STEP: 0.6, 0.9, 1.2, 1.5, 1.8, 2.1. VARIABLE: 0.60–2.10 every 0.05. Was On/Off only: the transmittance value `0xD01B` is never enabled (ND Filter Unit `0xD14E` = optical density). `0xE0E5` ND Filter Position is the same setting as a transmittance code (2^((v − 0x7FFF)/0x1000)). |
 | ND STEP/VARIABLE | `0xD073` | STEP | ✓ new | 0x02 VARIABLE, 0x03 STEP, settable remotely despite the body switch. ND Mode tile (Add Tile); the app's path set Variable and back, read back. ND mode `0xD019` reads 0x06 Step / 0x07 StepClear / 0x04 Variable. |
@@ -39,6 +40,6 @@ not ticked wasn't tried. Captures: `fixtures/burano-*-2026-10-27.*`; the mapping
 | Live view | — | — | — | None for BURANO over the SDK. |
 
 **Still not in Tiles** (the BURANO offers them): assignable buttons (press `0xE029`–`0xE033`/`0xE08E`; what each does is
-set on the camera, `0xE014`–`0xE01E`), ECS on/number/frequency, slow shutter frames (`0xD015`), stabiliser settings
+set on the camera, `0xE014`–`0xE01E`), ECS on/number/frequency, stabiliser settings
 (`0xE080`, `0xD192`/`0xD193`), touch operation (`0xD2E4`), FTP upload settings, and the HTTP MediaProfile on :8080.
 Focus, iris and zoom need a servo lens. No live view over the network (Sony).

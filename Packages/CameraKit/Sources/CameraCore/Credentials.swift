@@ -104,6 +104,16 @@ public enum CameraConnection: Codable, Hashable, Sendable {
         if case .arri(let connection) = self { return connection }
         return nil
     }
+
+    /// True when the camera protocol allows only one active network controller at a time (Sony PTP-IP over Wi-Fi/LAN
+    /// and Sony VENICE / VENICE 2). ARRI Web Remote, Blackmagic REST, USB, Bluetooth, and demos are excluded.
+    public func isSingleClient(host: String) -> Bool {
+        switch self {
+        case .sony: USBCameraAddress.serial(in: host) == nil
+        case .venice: true
+        case .arri, .blackmagic, .blackmagicBluetooth, .demo: false
+        }
+    }
 }
 
 public struct SonyConnection: Codable, Hashable, Sendable {

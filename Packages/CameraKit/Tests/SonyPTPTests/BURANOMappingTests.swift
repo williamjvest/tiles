@@ -186,4 +186,23 @@ struct BURANOMappingTests {
         #expect(lut.options == ["s709", "709(800%)", "S-Log3", "Warm", "Cool", "Vintage", "Teal and Orange",
                                 "Phntm_ARRI_Neutral_G11_Sl2sg3cine"])
     }
+
+    @Test("Slow shutter: BURANO and FX3 both map 0xD014/0xD015 with frame counts sorted ascending")
+    func slowShutter() throws {
+        let burano = try #require(try Self.state("burano-propinfo-2026-10-27").slowShutter)
+        #expect(burano.on.value == false && burano.on.isWritable == false)
+        #expect(burano.frames?.value == 0 && burano.frames?.isWritable == true)
+        #expect(burano.frames?.options == [2, 3, 4, 5, 6, 7, 8, 16, 32, 64])
+
+        let paused = try #require(try Self.state("burano-propinfo-paused-2026-10-27").slowShutter)
+        #expect(paused.frames?.isWritable == false)
+
+        // FX3 sends 0xD015 in descending order (64…2); StateMapper normalizes to ascending.
+        var fx3 = CameraState()
+        StateMapper(props: try FX3PlaybackCapabilityTests.fx3Props(), controls: FX3PlaybackCapabilityTests.fx3Controls)
+            .map(into: &fx3, lutNames: [:])
+        let fx3Slow = try #require(fx3.slowShutter)
+        #expect(fx3Slow.frames?.options == [2, 3, 4, 5, 6, 7, 8, 16, 32, 64])
+        #expect(fx3Slow.frames?.isWritable == true)
+    }
 }

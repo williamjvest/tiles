@@ -56,6 +56,7 @@ The plugin is then active. Re-run `npm run build` (or `npm run watch`) after cha
 | Action | What it does |
 |--------|-------------|
 | **REC Toggle** | Start/stop recording. **Red** = camera confirms recording. **Amber** = request pending. **Gray** = idle, unknown, or offline. Never shows red until the camera confirms. |
+| **Record All** | One button for every camera on the current page (mirrors Tiles' Record All tile): stops every rolling camera if any is rolling, otherwise starts every idle one. Offline cameras are skipped rather than holding up the rest. |
 | **ISO +** / **ISO −** | Step ISO up/down through the camera's option list. Title shows live value. |
 | **Shutter +** / **Shutter −** | Step shutter angle or speed (follows current shutter mode). |
 | **Iris +** / **Iris −** | Step iris open/closed. |

@@ -189,9 +189,10 @@ struct ShutterTile: View {
             .environment(\.tileCaption, "Shutter")
             GeometryReader { geo in
                 // Under ~90pt a dial is a speck (the gallery showed a 10pt dial in a 66pt row): show the shutter as a
-                // value instead, the same face as the shutter value tile. So too with ECS on: the shutter is its
-                // frequency then, and the angle the dial would show isn't in use.
-                if geo.size.height < 90 * s || camera.state.ecs?.on.shown == true {
+                // value instead, the same face as the shutter value tile. So too with ECS or Slow Shutter on: the
+                // shutter runs at its frequency or frame accumulation, and the angle the dial would show isn't in use.
+                if geo.size.height < 90 * s || camera.state.ecs?.on.shown == true
+                    || camera.state.slowShutter?.on.shown == true {
                     ShutterValueFace(camera: camera, showsMode: showsMode)
                 } else if showsMode && mode != nil {
                     TileFrame(caption: "Shutter") { _, _ in
@@ -221,28 +222,34 @@ struct ShutterDial: View {
     var body: some View {
         GeometryReader { geo in
             let diameter = min(geo.size.width, geo.size.height)
+            let majorHeight = min(7, diameter * 0.09)
+            let minorHeight = min(4, diameter * 0.055)
+            let tickInset = max(4.5, diameter * 0.075)
+            let needleHeight = min(11, diameter * 0.14)
+            let textInset = max(diameter * 0.22, tickInset + majorHeight * 0.5 + 4)
             ZStack {
                 Circle().stroke(Theme.style.dialRing, lineWidth: 1.5)
                 ForEach(0..<12, id: \.self) { index in
+                    let isMajor = index % 3 == 0
                     Capsule()
-                        .fill(Theme.style.dialTick.opacity(index % 3 == 0 ? 1 : 0.7))
-                        .frame(width: 1.5, height: index % 3 == 0 ? 7 : 4)
-                        .offset(y: -diameter / 2 + 8)
+                        .fill(Theme.style.dialTick.opacity(isMajor ? 1 : 0.7))
+                        .frame(width: 1.5, height: isMajor ? majorHeight : minorHeight)
+                        .offset(y: -diameter / 2 + tickInset)
                         .rotationEffect(.degrees(Double(index) * 30))
                 }
                 if let angle = needleAngle {
                     Capsule()
                         .fill(Theme.needle)
-                        .frame(width: 2.5, height: 12)
-                        .offset(y: -diameter / 2 + 9)
+                        .frame(width: 2.5, height: needleHeight)
+                        .offset(y: -diameter / 2 + tickInset + (needleHeight - majorHeight) / 2)
                         .rotationEffect(.degrees(angle))
                 }
                 Text(text)
-                    .font(Theme.value(diameter * 0.2))
+                    .font(Theme.value(diameter * 0.19))
                     .foregroundStyle(live ? Theme.text : Theme.secondaryText)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .padding(.horizontal, diameter * 0.12)
+                    .minimumScaleFactor(0.45)
+                    .padding(.horizontal, textInset)
             }
             .frame(width: diameter, height: diameter)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -284,6 +291,10 @@ struct ShutterValueFace: View {
                 // ECS on (an FX6's): the shutter runs at its frequency, set on the ECS tile, so nothing to pick here.
                 ValueLine(text: "ECS " + (ecs.frequency.map(Format.hertz) ?? "—"), size: font, showsChevron: false,
                           color: Theme.secondaryText)
+            } else if let slow = camera.state.slowShutter, slow.on.shown {
+                // Slow shutter (SLS) on: accumulated frames take over from angle/speed.
+                let label = slow.frames.flatMap { $0.shown > 0 ? "SLS \($0.shown)F" : nil } ?? "SLS"
+                ValueLine(text: label, size: font, showsChevron: false, color: Theme.secondaryText)
             } else if useAngle {
                 PickerValue(text: angle.map { Format.angle($0.shown) } ?? "—", size: font,
                             options: angle?.options ?? [], title: Format.angle,

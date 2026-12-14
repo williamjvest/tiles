@@ -10,7 +10,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "2026.12.13"
     CURRENT_PROJECT_VERSION: "2"
     # Switch teams by changing TOLDWELL_TEAM_ID, and the app's identifier with TILES_BUNDLE_ID (a team can't sign with
     # another team's). Everything else reads from these.
@@ -77,10 +77,14 @@ targets:
         # Blackmagic cameras over Bluetooth LE (Add Camera, Over Bluetooth): asked when the list is first opened.
         NSBluetoothAlwaysUsageDescription: Tiles controls Blackmagic cameras near you over Bluetooth, and finds them to add.
         # _twcc._tcp: the Control API server advertises over Bonjour so Stream Deck and Companion can find it.
-        # _http._tcp: HaLow nodes (OpenWrt, avahi) advertise their web interface; the app browses for it to find them.
+        # _http._tcp: HaLow nodes (OpenWrt, avahi) and Blackmagic cameras advertise over Bonjour.
+        # _cap._tcp: ARRI cameras advertise their Camera Access Protocol server (e.g. MINI-LF-00001).
+        # _tiles-lease._tcp: Tiles instances coordinate exclusive single-client cameras (Sony PTP-IP, VENICE).
         NSBonjourServices:
           - _twcc._tcp
           - _http._tcp
+          - _cap._tcp
+          - _tiles-lease._tcp
         UILaunchScreen: {}
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations:

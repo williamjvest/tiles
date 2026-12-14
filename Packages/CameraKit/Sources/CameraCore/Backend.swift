@@ -56,6 +56,10 @@ public enum CameraCommand: Sendable, Equatable {
     case setECS(Bool)
     /// `CameraState.ecs`'s frequency, stepped up (+) or down (−).
     case stepECS(Int)
+    /// `CameraState.slowShutter`, on or off (Sony PTP `0xD014`).
+    case setSlowShutter(Bool)
+    /// `CameraState.slowShutter`'s accumulated frames (Sony PTP `0xD015`, e.g. 2–64).
+    case setSlowShutterFrames(Int)
     /// `CameraState.irisAuto`.
     case setIrisAuto(Bool)
     /// `CameraState.ndAuto`.
@@ -107,6 +111,15 @@ public enum CameraCommand: Sendable, Equatable {
     case setClipCameraPosition(String)
     /// The camera's time display: duration (true) or timecode (false).
     case setTimecodeShowsDuration(Bool)
+    /// Timecode settings (`CameraState.timecodeSettings`, ALEXA Mini).
+    case setTimecodeFreeRun(Bool)
+    case setTimecodeMode(String)
+    case setTimecodeRegenSource(String)
+    case setTimecodeConnectorMode(String)
+    case setTimecodeDropFrame(Bool)
+    case setTimecodeOffset(Int)
+    /// Sync the camera's timecode to its internal system clock (ARRI `TCSet`, locked while rolling).
+    case setTimecodeToCameraTime
     case playback(PlaybackCommand)
     /// Turn on or off the camera setting that makes one output clone another (`MonitorOutput.sameAsSwitch`), so the
     /// output can be configured independently. `output` is the follower's `MonitorOutput.id` (e.g. "Sdi2").

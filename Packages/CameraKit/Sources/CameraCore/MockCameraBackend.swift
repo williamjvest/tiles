@@ -259,6 +259,10 @@ public actor MockCameraBackend: CameraBackend, LUTImportCapable, LiveViewProvide
             guard let ecs = state.ecs, ecs.canStep, let hz = ecs.frequency else { return }
             state.ecs?.frequency = ((hz * pow(1.01, Double(by))) * 100).rounded() / 100
             emit()
+        case .setSlowShutter(let value):
+            await settle(value, get: { $0.slowShutter?.on }, set: { $0.slowShutter?.on = $1 })
+        case .setSlowShutterFrames(let value):
+            await settle(value, get: { $0.slowShutter?.frames }, set: { $0.slowShutter?.frames = $1 })
         case .setIrisAuto(let value): await settle(value, get: { $0.irisAuto }, set: { $0.irisAuto = $1 })
         case .setNDAuto(let value): await settle(value, get: { $0.ndAuto }, set: { $0.ndAuto = $1 })
         case .setISOAuto(let value): await settle(value, get: { $0.isoAuto }, set: { $0.isoAuto = $1 })
@@ -367,6 +371,30 @@ public actor MockCameraBackend: CameraBackend, LUTImportCapable, LiveViewProvide
             await settle(value, get: { $0.fileNaming?.position }, set: { $0.fileNaming?.position = $1 })
         case .setTimecodeShowsDuration(let value):
             await settle(value, get: { $0.timecodeShowsDuration }, set: { $0.timecodeShowsDuration = $1 })
+        case .setTimecodeFreeRun(let value):
+            await settle(value, get: { $0.timecodeSettings?.freeRun }, set: { $0.timecodeSettings?.freeRun = $1 })
+            state.timecode?.isRunning = state.recording.state == .recording || value
+            emit()
+        case .setTimecodeMode(let value):
+            await settle(value, get: { $0.timecodeSettings?.mode }, set: { $0.timecodeSettings?.mode = $1 })
+        case .setTimecodeRegenSource(let value):
+            await settle(value, get: { $0.timecodeSettings?.regenSource }, set: { $0.timecodeSettings?.regenSource = $1 })
+        case .setTimecodeConnectorMode(let value):
+            await settle(value, get: { $0.timecodeSettings?.connectorMode }, set: { $0.timecodeSettings?.connectorMode = $1 })
+        case .setTimecodeDropFrame(let value):
+            await settle(value, get: { $0.timecodeSettings?.dropFrame }, set: { $0.timecodeSettings?.dropFrame = $1 })
+            state.timecode?.isDropFrame = value
+            emit()
+        case .setTimecodeOffset(let value):
+            await settle(value, get: { $0.timecodeSettings?.offset }, set: { $0.timecodeSettings?.offset = $1 })
+        case .setTimecodeToCameraTime:
+            guard state.recording.state != .recording, let tc = state.timecode else { return }
+            let now = Date()
+            let comps = Calendar.current.dateComponents([.hour, .minute, .second], from: now)
+            let secs = (comps.hour ?? 0) * 3600 + (comps.minute ?? 0) * 60 + (comps.second ?? 0)
+            state.timecode = TimecodeClock(frames: secs * tc.rate, anchor: now, rate: tc.rate, fps: tc.fps,
+                                           isRunning: tc.isRunning, isDropFrame: tc.isDropFrame)
+            emit()
         case .playback(let cmd):
             guard var pb = state.playback else { return }
             switch cmd {
@@ -632,6 +660,10 @@ public actor MockCameraBackend: CameraBackend, LUTImportCapable, LiveViewProvide
             state.recordedLUT = Choice(false, options: [false, true])
             state.proxyRecording = Choice(false, options: [false, true])
             state.ecs = ECSState(on: Choice(false, options: [false, true]))
+            state.slowShutter = SlowShutterState(
+                on: Choice(false, options: [false, true]),
+                frames: Choice(0, options: [2, 3, 4, 5, 6, 7, 8, 16, 32, 64])
+            )
             state.irisAuto = Choice(false, options: [false, true])
             state.ndAuto = Choice(false, options: [false, true])
             state.isoAuto = Choice(false, options: [false, true])
@@ -657,6 +689,10 @@ public actor MockCameraBackend: CameraBackend, LUTImportCapable, LiveViewProvide
             state.call = Choice(false, options: [false, true])
             state.colorGamut = Choice("S-Gamut3.Cine", options: ["S-Gamut3.Cine", "S-Gamut3"])
             state.cameraButtons = [.menu, .home, .back, .display, .clips, .up, .down, .left, .right, .enter]
+            state.slowShutter = SlowShutterState(
+                on: Choice(false, options: [false, true]),
+                frames: Choice(0, options: [2, 3, 4, 5, 6, 7, 8, 16, 32, 64])
+            )
         }
         state.model = body.rawValue
         state.recording = RecordingControl(state: .idle)
@@ -698,6 +734,10 @@ public actor MockCameraBackend: CameraBackend, LUTImportCapable, LiveViewProvide
         }
         state.batteryPercent = 76
         state.mediaRemainingMinutes = 142
+        state.mediaSlots = [
+            MediaSlot(label: "A", remainingMinutes: 142),
+            MediaSlot(label: "B", remainingMinutes: 215),
+        ]
         state.latencyMilliseconds = 38
 
         if body.isCinemaLine {

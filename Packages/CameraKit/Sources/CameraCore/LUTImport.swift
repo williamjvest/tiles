@@ -24,13 +24,31 @@ public struct LUTSlot: Sendable, Identifiable, Hashable {
 /// Conformers live in SonyPTP or the mock; DashboardUI holds only this protocol, not `SonyCameraBackend`.
 /// All methods are actor-isolated to the backend's own actor, so callers must `await`.
 public protocol LUTImportCapable: Actor {
-    /// Current User-slot list (1–16). Empty while the camera is disconnected or the body doesn't support import.
+    /// File extensions this camera accepts (lowercase, no leading dot). Defaults to `["cube"]`; ARRI accepts `["cube", "aml"]`.
+    nonisolated var acceptedFileExtensions: [String] { get }
+
+    /// True when the camera stores Looks in a named library (ARRI) rather than numbered User1–16 slots (Sony/VENICE).
+    nonisolated var usesNamedLibrary: Bool { get }
+
+    /// Current User-slot list (1–16), or installed Look files when `usesNamedLibrary` is true.
+    /// Empty while the camera is disconnected or the body doesn't support import.
     func lutSlots() async throws -> [LUTSlot]
 
-    /// Import `data` (.cube bytes) into `slot` (1–16) with the given display name.
+    /// Import `data` (.cube or .aml bytes) into `slot` (1–16, or ignored for named libraries) with the given display name.
     /// Throws `LUTImportError` on any failure. On success, the backend emits a new state so the LUT
     /// picker refreshes automatically.
     func importLUT(data: Data, name: String, slot: Int) async throws
+
+    /// Rename an installed Look file on cameras that support it (ARRI CAP `RenameLookFile`).
+    func renameLUT(from oldName: String, to newName: String) async throws
+}
+
+public extension LUTImportCapable {
+    nonisolated var acceptedFileExtensions: [String] { ["cube"] }
+    nonisolated var usesNamedLibrary: Bool { false }
+    func renameLUT(from oldName: String, to newName: String) async throws {
+        throw LUTImportError.notSupported("This camera doesn't support renaming LUTs.")
+    }
 }
 
 /// Errors the UI shows in plain language.

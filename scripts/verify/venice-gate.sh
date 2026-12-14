@@ -16,7 +16,9 @@ trap 'git -C $R worktree remove --force $WORK/base 2>/dev/null; rm -rf $WORK' EX
 
 build() {  # <source root> <build path>: echoes the binary
   (cd $1/Packages/CameraKit && swift build --product dashboard-snapshot --build-path $2 >/dev/null 2>&1) || return 1
-  echo $2/arm64-apple-macosx/debug/dashboard-snapshot
+  local bin_dir
+  bin_dir=$(cd $1/Packages/CameraKit && swift build --build-path $2 --show-bin-path) || return 1
+  echo $bin_dir/dashboard-snapshot
 }
 
 # name | env | width height | mode
@@ -36,22 +38,43 @@ PAGES=(
   "v2x2|CC_SNAPSHOT_BODIES=venice2,venice2|1366 1024|window"
 )
 
-render() {  # <binary> <dir>
+render() {  # <binary> <dir> <source-root>
   mkdir -p $2
-  for page in $PAGES; do
-    local name=${page%%|*} rest=${page#*|}
-    local envs=${rest%%|*}; rest=${rest#*|}
-    local size=${rest%%|*} mode=${rest#*|}
-    env ${=envs} $1 $2/$name.png ${=size} "" $mode > $2/$name.log 2>&1
-  done
+  if grep -q -- '--batch' "$3/Packages/CameraKit/Sources/DashboardSnapshot/DashboardSnapshot.swift" 2>/dev/null; then
+    local batch=$WORK/batch-${2:t}.jsonl
+    printf '%s\n' "${PAGES[@]}" | python3 -c '
+import json, os, sys
+out = sys.argv[1]
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    name, envs, size, mode = line.split("|")
+    w, h = size.split()
+    env = dict(pair.split("=", 1) for pair in envs.split() if "=" in pair)
+    print(json.dumps({
+        "output": os.path.join(out, f"{name}.png"),
+        "width": int(w), "height": int(h), "mode": mode, "env": env,
+        "log": os.path.join(out, f"{name}.log"),
+    }))
+' "$2" > "$batch"
+    "$1" --batch "$batch" || true
+  else
+    for page in $PAGES; do
+      local name=${page%%|*} rest=${page#*|}
+      local envs=${rest%%|*}; rest=${rest#*|}
+      local size=${rest%%|*} mode=${rest#*|}
+      env ${=envs} $1 $2/$name.png ${=size} "" $mode > $2/$name.log 2>&1
+    done
+  fi
 }
 
 git -C $R worktree add -q --detach $WORK/base $BASE || exit 2
 BASE_BIN=$(build $WORK/base $WORK/build-base) || { echo "the base didn't build"; exit 2; }
 HEAD_BIN=$(build $R $WORK/build-head) || { echo "the working tree didn't build"; exit 2; }
 rm -rf $OUT/base $OUT/head
-render $BASE_BIN $OUT/base
-render $HEAD_BIN $OUT/head
+render $BASE_BIN $OUT/base $WORK/base
+render $HEAD_BIN $OUT/head $R
 
 failed=0
 for page in $PAGES; do

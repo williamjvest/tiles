@@ -633,20 +633,23 @@ struct CameraEditor: View {
                 if case .existing(let id) = target,
                    let controller = store.cameras.first(where: { $0.id == id }),
                    controller.lutImporter != nil {
+                    let named = controller.lutImporter?.usesNamedLibrary == true
                     Section {
                         Button {
                             showLUTImport = true
                         } label: {
-                            Label("Load LUT onto Camera…", systemImage: "square.and.arrow.down")
+                            Label(named ? "Load Look onto Camera…" : "Load LUT onto Camera…",
+                                  systemImage: "square.and.arrow.down")
                         }
                         .disabled(!controller.state.connection.isControllable)
                     } header: {
-                        Text("LUT Files")
+                        Text(named ? "Look Files" : "LUT Files")
                     } footer: {
                         FooterText(
                             controller.state.connection.isControllable
-                                ? "Import a .cube file into one of the camera's 16 User LUT slots."
-                                : "Connect the camera to load a LUT."
+                                ? (named ? "Upload a .cube, .aml, or .alf4 Look file to the camera, or rename installed Looks."
+                                         : "Import a .cube file into one of the camera's 16 User LUT slots.")
+                                : (named ? "Connect the camera to manage Look files." : "Connect the camera to load a LUT.")
                         )
                     }
                 }

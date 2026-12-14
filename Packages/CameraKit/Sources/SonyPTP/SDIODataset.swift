@@ -368,6 +368,8 @@ public enum SDIPropCode: UInt16, Sendable {
     case shutterMode          = 0xD010
     case shutterModeStatus    = 0xD011
     case shutterModeSetting   = 0xD013 // — misprint; actual shutter on/off setting
+    case shutterSlow          = 0xD014 // UINT8 0x01 OFF, 0x02 ON
+    case shutterSlowFrames    = 0xD015 // UINT8 0x00 "-", else frame count (2–64)
     case shutterSpeedValue    = 0xD016 // UINT64: upper 4B=num, lower 4B=denom (not on FX3)
     case shutterSpeedCurrent  = 0xD017 // UINT64 read-only (not on FX3)
     /// Shutter Speed (main): UINT32, upper 2B=numerator, lower 2B=denominator.
@@ -954,6 +956,7 @@ public enum PTPError: Error {
     case responseCode(UInt16)
     case timeout
     case disconnected
+    case busy
     case unexpectedPacket(String)
     case authenticationFailed
     case versionMismatch(got: UInt8, need: UInt8)
@@ -970,6 +973,7 @@ extension PTPError: LocalizedError {
         case .responseCode(let code): String(format: "The camera answered with error 0x%04X.", code)
         case .timeout: "No answer from the camera."
         case .disconnected: "The camera closed the connection."
+        case .busy: "Another controller is already connected to this camera."
         case .unexpectedPacket(let what): "The camera answered out of turn (\(what))."
         case .authenticationFailed:
             "The camera turned the connection down: check the user name and password (Access Authentication), "

@@ -23,6 +23,7 @@ struct TimecodeTile: View {
         var started: Date?
     }
     @Environment(\.controlsLocked) private var locked
+    @Environment(\.presentTileSheet) private var presentTileSheet
     @Environment(\.tileScale) private var s
 
     var body: some View {
@@ -48,20 +49,16 @@ struct TimecodeTile: View {
                             .layoutPriority(1)
                     }
                     // The bare numbers were all VoiceOver had to go on.
+                    .padding(.horizontal, Theme.inset * s)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .centerCapCenter)
+                    .contentShape(Rectangle())
+                    .onTapGesture { handleTap() }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(camera.state.timecodeShowsDuration?.shown == true ? "Duration" : "Timecode")
                     .accessibilityValue(reading.text)
-                    .padding(.horizontal, Theme.inset * s)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .centerCapCenter)
+                    .accessibilityAddTraits(tapHint != nil ? .isButton : [])
+                    .accessibilityHint(tapHint ?? "")
                 }
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            // A camera with its own TC / duration display (VENICE): a tap switches it. Not while the controls are locked:
-            // this tap is on the tile's outside, where `Tile` doesn't stop it.
-            if !locked, let mode = camera.state.timecodeShowsDuration, mode.isWritable, camera.state.connection.isControllable {
-                camera.send(.setTimecodeShowsDuration(!mode.shown))
             }
         }
         .onChange(of: take) { was, now in
@@ -71,6 +68,28 @@ struct TimecodeTile: View {
             } else if was.rolling, !now.rolling, was.started == nil {
                 lastTake = .unknown
             }
+        }
+    }
+
+    /// A camera with its own TC / duration display (VENICE): a tap switches it. A camera with timecode settings
+    /// (ALEXA Mini): a tap opens them. Not while controls are locked.
+    private var tapHint: String? {
+        guard !locked, camera.state.connection.isControllable else { return nil }
+        if camera.state.timecodeShowsDuration?.isWritable == true {
+            return "Switches between timecode and duration"
+        }
+        if camera.state.timecodeSettings?.isEmpty == false {
+            return "Opens timecode settings"
+        }
+        return nil
+    }
+
+    private func handleTap() {
+        guard !locked, camera.state.connection.isControllable else { return }
+        if let mode = camera.state.timecodeShowsDuration, mode.isWritable {
+            camera.send(.setTimecodeShowsDuration(!mode.shown))
+        } else if camera.state.timecodeSettings?.isEmpty == false {
+            presentTileSheet(.tcSettings(camera.id))
         }
     }
 
@@ -112,7 +131,7 @@ struct TimecodeTile: View {
         switch camera.state.connection {
         case .connected: camera.state.recording.state == .recording ? Theme.recording : Theme.timecode
         case .failed: Theme.recording
-        case .awaitingApproval: Theme.legible(.orange)
+        case .awaitingApproval, .inUse: Theme.legible(.orange)
         default: Theme.secondaryText
         }
     }
@@ -158,7 +177,7 @@ struct LabelTile: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(why ?? "")
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Reconnect") {
+                Button(isInUse ? "Take Over" : "Reconnect") {
                     camera.reconnectNow()
                     showingWhy = false
                 }
@@ -169,14 +188,20 @@ struct LabelTile: View {
             .presentationCompactAdaptation(.popover)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint(why == nil ? "" : "Shows why, and reconnects")
+        .accessibilityHint(why == nil ? "" : (isInUse ? "Shows who holds the camera, and takes over" : "Shows why, and reconnects"))
+    }
+
+    private var isInUse: Bool {
+        if case .inUse = camera.state.connection { return true }
+        return false
     }
 
     /// Why the camera isn't connected, behind a tap on the tile's one word: the reason was only in the link menu, and
-    /// the tile showed only "Failed". With Reconnect, which tries it now rather than at its next retry.
+    /// the tile showed only "Failed". With Reconnect (or Take Over when in use by another controller).
     private var why: String? {
         switch camera.state.connection {
         case .failed(let reason): reason
+        case .inUse(let reason): reason
         case .disconnected: "Camera \(camera.slot.label) isn't connected."
         default: nil
         }
@@ -208,6 +233,7 @@ struct LabelTile: View {
             // Bluetooth bonds with the 6-digit code the camera shows, typed into the system's prompt here.
             return (BluetoothCameraAddress.id(in: camera.slot.host) == nil ? "Approve on camera" : "Type the camera's code", Theme.legible(.orange))
         case .fingerprintChanged: return ("Fingerprint changed", Theme.recording)
+        case .inUse: return ("In use", Theme.legible(.orange))
         case .stale: return ("Resyncing", Theme.secondaryText)
         case .disconnected: return ("Offline", Theme.secondaryText)
         case .failed: return ("Failed", Theme.recording)
@@ -370,7 +396,8 @@ struct BatteryTile: View {
 }
 
 /// Card remaining time as its own tile. Caption "Media" with the reading when there's room (like `LatencyTile`),
-/// otherwise the icon and reading alone. Minutes by default; hours + minutes on tap
+/// otherwise the icon and reading alone. Multi-slot cameras show each present card with its active/recording badge
+/// (stacked or side by side depending on tile aspect). Minutes by default; hours + minutes on tap
 /// (`@AppStorage("tw.cc.mediaInHours")`). Red at 10 minutes or less.
 struct MediaTile: View {
     let camera: CameraController
@@ -380,17 +407,124 @@ struct MediaTile: View {
 
     var body: some View {
         let state = camera.state
+        let slots = state.mediaSlots
         Tile(tint: tally ? Theme.recording : camera.slot.tint,
-             isEnabled: state.mediaRemainingMinutes != nil,
+             isEnabled: state.mediaRemainingMinutes != nil || !slots.isEmpty,
              isReadout: true) {
-            TileFrame(caption: "Media") { _, size in
-                StatusTile.mediaReading(
-                    minutes: state.mediaRemainingMinutes, inHours: mediaInHours, stale: state.connection != .connected,
-                    size: Theme.valueSize(oneLine: true, height: size.height, max: 28, scale: s)
-                )
+            TileFrame(caption: "Media") { oneLine, size in
+                Group {
+                    if slots.count >= 2 {
+                        dualSlotReading(slots: slots, state: state, oneLine: oneLine, size: size)
+                    } else {
+                        StatusTile.mediaReading(
+                            minutes: state.mediaRemainingMinutes ?? slots.first?.remainingMinutes,
+                            inHours: mediaInHours, stale: state.connection != .connected,
+                            size: Theme.valueSize(oneLine: true, height: size.height, max: 28, scale: s)
+                        )
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { mediaInHours.toggle() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dualSlotReading(slots: [MediaSlot], state: CameraState, oneLine: Bool, size: CGSize) -> some View {
+        let stale = state.connection != .connected
+        let cameraRolling = state.recording.state == .recording
+        let hasAnyActive = slots.contains { $0.isActive || $0.isRecording }
+        let count = CGFloat(slots.count)
+        // TileFrame in one-line mode passes the full inner width including the "MEDIA" caption + 8pt gap (~54pt at s=1).
+        let availWidth = oneLine ? max(1, size.width - 54 * s) : size.width
+        let hGap = (oneLine ? 4 : 6) * s
+        let vGap = 2 * s
+        let maxTextChars = slots.map { StatusTile.mediaText($0.remainingMinutes, inHours: mediaInHours).count }.max() ?? 4
+        let maxLabelChars = slots.map { $0.label.count }.max() ?? 1
+        // Badge (~0.72em/char + padding) + inner gap + time (~0.68em/char), so dual-slot sizing tracks actual width.
+        let slotEm = CGFloat(maxLabelChars) * 0.72 + 0.75 + CGFloat(maxTextChars) * 0.68
+        let across = min(size.height * 0.72, (availWidth - hGap * (count - 1)) / count / slotEm)
+        let stacked = min((size.height - vGap * (count - 1)) / count * 0.78, availWidth / slotEm)
+        let horizontal = oneLine || across >= stacked
+        let rawSize = horizontal ? across : stacked
+        let fontSize = min(max(rawSize, 8), Theme.valueSize(oneLine: true, height: size.height, max: 24, scale: s))
+
+        let spoken = slots.map { slot -> String in
+            let rolling = !stale && (slot.isRecording || (slot.isActive && cameraRolling))
+            let suffix = rolling ? ", recording" : (slot.isActive && !stale ? ", active" : "")
+            return "Slot \(slot.label), \(slot.remainingMinutes) minutes left\(suffix)"
+        }.joined(separator: "; ")
+
+        let primarySlot = slots.first(where: \.isRecording)
+            ?? slots.first(where: \.isActive)
+            ?? slots.max(by: { $0.remainingMinutes < $1.remainingMinutes })
+            ?? slots[0]
+
+        Group {
+            if horizontal {
+                // Keep every digit whole: step down slightly if needed, or show the primary slot alone on ultra-tight tiles.
+                ViewThatFits(in: .horizontal) {
+                    slotHStack(slots: slots, gap: hGap, stale: stale, cameraRolling: cameraRolling,
+                               hasAnyActive: hasAnyActive, fontSize: fontSize)
+                    slotHStack(slots: slots, gap: 3 * s, stale: stale, cameraRolling: cameraRolling,
+                               hasAnyActive: hasAnyActive, fontSize: max(8, min(fontSize, 10) * 0.9))
+                    slotRow(primarySlot, stale: stale, cameraRolling: cameraRolling,
+                            hasAnyActive: hasAnyActive, fontSize: max(fontSize, 10))
+                }
+            } else {
+                VStack(alignment: .leading, spacing: vGap) {
+                    ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                        slotRow(slot, stale: stale, cameraRolling: cameraRolling,
+                                hasAnyActive: hasAnyActive, fontSize: fontSize)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Media")
+        .accessibilityValue(spoken)
+    }
+
+    private func slotHStack(slots: [MediaSlot], gap: CGFloat, stale: Bool, cameraRolling: Bool,
+                            hasAnyActive: Bool, fontSize: CGFloat) -> some View {
+        HStack(spacing: gap) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                slotRow(slot, stale: stale, cameraRolling: cameraRolling,
+                        hasAnyActive: hasAnyActive, fontSize: fontSize, fixedText: true)
+            }
+        }
+    }
+
+    private func slotRow(_ slot: MediaSlot, stale: Bool, cameraRolling: Bool,
+                         hasAnyActive: Bool, fontSize: CGFloat, fixedText: Bool = false) -> some View {
+        let rolling = !stale && (slot.isRecording || (slot.isActive && cameraRolling))
+        let active = !stale && slot.isActive
+        let low = !stale && slot.remainingMinutes <= 10
+        let badgeFont = Theme.letter(max(8, fontSize * 0.66))
+        let badgeFill: Color = rolling ? Theme.recording
+            : (active ? Theme.text.opacity(0.16) : Theme.text.opacity(0.07))
+        let badgeText: Color = rolling ? .white
+            : (active ? Theme.text : Theme.secondaryText)
+        let timeColor: Color = stale ? Theme.secondaryText
+            : (low ? Theme.recording : (hasAnyActive && !active && !rolling ? Theme.secondaryText : Theme.text))
+
+        return HStack(spacing: max(2, fontSize * 0.18)) {
+            Text(slot.label)
+                .font(badgeFont)
+                .foregroundStyle(badgeText)
+                .padding(.horizontal, max(2.5, fontSize * 0.2))
+                .padding(.vertical, max(1, fontSize * 0.06))
+                .background(RoundedRectangle(cornerRadius: max(3, fontSize * 0.2), style: .continuous).fill(badgeFill))
+                .fixedSize()
+            let time = Text(StatusTile.mediaText(slot.remainingMinutes, inHours: mediaInHours))
+                .font(Theme.identity(fontSize))
+                .foregroundStyle(timeColor)
+                .lineLimit(1)
+            if fixedText {
+                time.fixedSize(horizontal: true, vertical: false)
+            } else {
+                time.minimumScaleFactor(0.5)
             }
         }
     }

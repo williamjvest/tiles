@@ -52,6 +52,7 @@ The spec requires clients store UUIDs: a label can be renamed, and a key saved a
 |---|---|
 | REC Start / Stop | `{set: "record", value: "recording"/"idle"}`, target `{cameraID}` |
 | REC Toggle | `{toggle: "record"}` — server resolves from confirmed state; `unknown` → `rejected` (logged, not retried) |
+| REC — Record All (Current Page) | Per-camera `{set: "record", value: "idle"/"recording"}` with `link: false` — mirrors Tiles' Record All tile: stops every rolling camera if any is rolling, otherwise starts every idle one; offline cameras are skipped |
 | Field Set | `{set: field, value}`, `cameraID` target |
 | Field Step | `{step: field, by: N}` — level fields: `by` × `field.step` |
 | Field Cycle | `{cycle: field}` |
@@ -80,12 +81,14 @@ The spec requires clients store UUIDs: a label can be renamed, and a key saved a
 | Playback — In Review | `playbackMode` field is `"review"` |
 | App — Controls Locked | App has locked controls via `setLocked` / Lock tile |
 | Camera — Last Still Saved | `lastStill.saved` is `true` (last Grab Still saved to card) |
+| REC — Record All: Any Recording | Any connected camera on the current page confirms `record.value=recording` |
+| REC — Record All: Start Pending | No camera on the current page is rolling and at least one reachable camera has `record.request` set |
 
 ## Variables
 
-Per camera (label prefix, e.g. `C`): every field in `ALL_FIELD_NAMES` (45), `rec_state`, `rec_time` (local 1s tick), `battery`, `media_minutes`, `latency`, `model`, `connection`, `id`; playback: `pb_clip`, `pb_clip_number`, `pb_clip_count`, `pb_position` (m:ss), `pb_duration` (m:ss), `pb_mode`.
+Per camera (label prefix, e.g. `C`): every field in `ALL_FIELD_NAMES`, `rec_state`, `rec_time` (local 1s tick), `battery`, `media_minutes`, `latency`, `model`, `connection`, `id`; playback: `pb_clip`, `pb_clip_number`, `pb_clip_count`, `pb_position` (m:ss), `pb_duration` (m:ss), `pb_mode`; still grab: `can_grab_still`, `last_still_saved`, `last_still`.
 
-Global: `current_page`, `radio_bars`, `halow_signal_dbm`, `locked`.
+Global: `current_page`, `page_rec_rolling`, `page_rec_total`, `page_rec_status`, `radio_bars`, `halow_signal_dbm`, `locked`.
 
 ## What's unverified
 

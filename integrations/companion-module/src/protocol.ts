@@ -108,6 +108,15 @@ export const ALL_FIELD_NAMES = [
 	'afTransitionSpeed',
 	'afSubjectShift',
 	'afAssist',
+	// Sony Slow Shutter (SLS); ALEXA Mini timecode settings
+	'slowShutter',
+	'slowShutterFrames',
+	'tcFreeRun',
+	'tcMode',
+	'tcRegenSource',
+	'tcConnectorMode',
+	'tcDropFrame',
+	'tcOffset',
 ] as const
 
 export type FieldName = (typeof ALL_FIELD_NAMES)[number]

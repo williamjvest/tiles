@@ -34,10 +34,11 @@ import {
   applyGlobalSettings,
   onConnectionChange,
   type GlobalSettings,
+  type LiveCamera,
 } from "./connection.js";
 
 import type { ChoiceField, LevelField, RecordField, Command } from "./protocol.js";
-import { setValueFor, playbackKeyAllowed, playbackKeyCommand, playbackKeyTitle, recKeyState, driveCommand, driveStopCommand, DriveHold, DRIVE_MAX_SPEED, type PlaybackKeyCommand, type DriveMotor, type FocusDirection, type ZoomDirection } from "./keys.js";
+import { setValueFor, playbackKeyAllowed, playbackKeyCommand, playbackKeyTitle, recKeyState, recordAllKeyState, recordAllCommands, driveCommand, driveStopCommand, DriveHold, DRIVE_MAX_SPEED, type PlaybackKeyCommand, type DriveMotor, type FocusDirection, type ZoomDirection } from "./keys.js";
 
 // ─── Field label map ──────────────────────────────────────────────────────────
 // Maps API field ids to short human labels for user-visible key titles.
@@ -105,6 +106,14 @@ const FIELD_LABELS: Record<string, string> = {
   afTransitionSpeed: "AF Transition Speed",
   afSubjectShift: "AF Subject Shift",
   afAssist: "AF Assist",
+  slowShutter: "Slow Shutter",
+  slowShutterFrames: "Slow Shutter Frames",
+  tcFreeRun: "TC Free Run",
+  tcMode: "TC Mode",
+  tcRegenSource: "TC Regen Source",
+  tcConnectorMode: "TC Connector Mode",
+  tcDropFrame: "TC Drop Frame",
+  tcOffset: "TC Offset",
 };
 
 /** Boolean field ids whose values should display as ON / OFF. */
@@ -114,6 +123,7 @@ const BOOL_FIELD_IDS = new Set([
   "cleanFeed", "statusText", "hdmiInfo", "gridLines", "call",
   "timecodeDuration", "playing", "recordedLUT", "proxy", "ecs",
   "irisAuto", "ndAuto", "isoAuto", "afAssist",
+  "slowShutter", "tcFreeRun", "tcDropFrame",
 ]);
 
 // ─── Settings types ───────────────────────────────────────────────────────────
@@ -147,6 +157,12 @@ function resolveFromSettings(s: ActionSettings) {
     return undefined;
   }
   return cameras.get(s.cameraID);
+}
+
+function currentPageCameras(): LiveCamera[] {
+  const pg = pages.find(p => p.current);
+  if (!pg) return [];
+  return pg.cameras.map(id => cameras.get(id)).filter((c): c is LiveCamera => c !== undefined);
 }
 
 // ─── Global settings ──────────────────────────────────────────────────────────
@@ -234,6 +250,54 @@ class RecAction extends SingletonAction<ActionSettings> {
       this._timers.set(a.id, setInterval(() => { void tick(); }, 1000));
       this._timerStarts.set(a.id, startedAt);
     }
+  }
+}
+
+// ─── Record All Action ────────────────────────────────────────────────────────
+//
+// Mirrors Tiles' Record All tile: with any camera on the current page rolling, stops every rolling one;
+// otherwise starts every idle one. Offline cameras are skipped rather than holding up the rest.
+
+@action({ UUID: "com.toldwell.twcc.record-all" })
+class RecordAllAction extends SingletonAction<ActionSettings> {
+  private _unsubs = new Map<string, () => void>();
+
+  override async onWillAppear(ev: WillAppearEvent<ActionSettings>): Promise<void> {
+    if (!ev.action.isKey()) return;
+    const keyAction = ev.action;
+    const unsub = onConnectionChange(() => {
+      void this._refresh(keyAction);
+    });
+    this._unsubs.set(keyAction.id, unsub);
+    await this._refresh(keyAction);
+  }
+
+  override async onWillDisappear(ev: WillDisappearEvent<ActionSettings>): Promise<void> {
+    this._unsubs.get(ev.action.id)?.();
+    this._unsubs.delete(ev.action.id);
+  }
+
+  override async onKeyDown(ev: KeyDownEvent<ActionSettings>): Promise<void> {
+    const cmds = recordAllCommands(currentPageCameras(), connected);
+    if (!cmds || cmds.length === 0) {
+      await ev.action.showAlert();
+      return;
+    }
+    if (ev.action.isKey()) await ev.action.setState(2);
+    for (const cmd of cmds) {
+      sendCommand({
+        type: "command",
+        target: { cameraID: cmd.cameraID },
+        link: false,
+        command: { set: "record", value: cmd.value },
+      });
+    }
+  }
+
+  private async _refresh(a: KeyAction<ActionSettings>): Promise<void> {
+    const { state, title } = recordAllKeyState(currentPageCameras(), connected);
+    await a.setState(state);
+    await a.setTitle(title);
   }
 }
 
@@ -1207,6 +1271,7 @@ class GrabStillAction extends SingletonAction<ActionSettings> {
 // ─── Registration ─────────────────────────────────────────────────────────────
 
 streamDeck.actions.registerAction(new RecAction());
+streamDeck.actions.registerAction(new RecordAllAction());
 streamDeck.actions.registerAction(new ISOUpAction());
 streamDeck.actions.registerAction(new ISODownAction());
 streamDeck.actions.registerAction(new ShutterUpAction());

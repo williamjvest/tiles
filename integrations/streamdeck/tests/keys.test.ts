@@ -1,6 +1,6 @@
 // What the keys send and show (src/keys.ts), without the Stream Deck runtime.
 
-import { setValueFor, playbackKeyAllowed, playbackKeyCommand, playbackKeyTitle, recKeyState, driveCommand, driveStopCommand, DriveHold } from '../src/keys'
+import { setValueFor, playbackKeyAllowed, playbackKeyCommand, playbackKeyTitle, recKeyState, recordAllKeyState, recordAllCommands, driveCommand, driveStopCommand, DriveHold } from '../src/keys'
 import type { AnyField, Camera } from '../src/protocol'
 
 const choice = (value: unknown, writable = true): AnyField => ({ value, options: [value], writable } as AnyField)
@@ -104,6 +104,63 @@ describe('REC key', () => {
     expect(recKeyState(cam('connected', { value: 'unknown', writable: true }), true)).toEqual({ state: 0 })
     expect(recKeyState(cam('connected', { value: 'idle', writable: true }), true)).toEqual({ state: 0 })
     expect(recKeyState(cam('connected'), true)).toEqual({ state: 0 })
+  })
+})
+
+describe('Record All key', () => {
+  const cam = (
+    id: string,
+    connection: Camera['connection'],
+    record?: AnyField,
+  ): Pick<Camera, 'id' | 'connection' | 'fields'> => ({ id, connection, fields: record ? { record } : {} })
+
+  it('starts every reachable idle camera when none is rolling, skipping offline ones', () => {
+    const cams = [
+      cam('a', 'connected', { value: 'idle', writable: true }),
+      cam('b', 'connected', { value: 'idle', writable: true }),
+      cam('c', 'disconnected', { value: 'unknown', writable: false }),
+    ]
+    expect(recordAllKeyState(cams, true)).toEqual({ state: 0, title: 'ALL' })
+    expect(recordAllCommands(cams, true)).toEqual([
+      { cameraID: 'a', value: 'recording' },
+      { cameraID: 'b', value: 'recording' },
+    ])
+  })
+
+  it('stops only rolling cameras when cameras are in mixed states', () => {
+    const cams = [
+      cam('a', 'connected', { value: 'recording', writable: true }),
+      cam('b', 'connected', { value: 'idle', writable: true }),
+      cam('c', 'disconnected', { value: 'recording', writable: false }),
+    ]
+    expect(recordAllKeyState(cams, true)).toEqual({ state: 1, title: 'ALL\n1/3' })
+    expect(recordAllCommands(cams, true)).toEqual([{ cameraID: 'a', value: 'idle' }])
+  })
+
+  it('holds a second start while a start is pending, but never blocks a stop', () => {
+    const starting = [
+      cam('a', 'connected', { value: 'idle', writable: true, request: 'start' }),
+      cam('b', 'connected', { value: 'idle', writable: true }),
+    ]
+    expect(recordAllKeyState(starting, true)).toEqual({ state: 2, title: 'ALL' })
+    expect(recordAllCommands(starting, true)).toBeNull()
+
+    const mixedWithPending = [
+      cam('a', 'connected', { value: 'recording', writable: true }),
+      cam('b', 'connected', { value: 'idle', writable: true, request: 'start' }),
+    ]
+    expect(recordAllKeyState(mixedWithPending, true)).toEqual({ state: 1, title: 'ALL\n1/2' })
+    expect(recordAllCommands(mixedWithPending, true)).toEqual([{ cameraID: 'a', value: 'idle' }])
+  })
+
+  it('dark and refuses commands when disconnected or no camera is reachable', () => {
+    const idle = [cam('a', 'connected', { value: 'idle', writable: true })]
+    expect(recordAllKeyState(idle, false)).toEqual({ state: 0, title: 'ALL\n—' })
+    expect(recordAllCommands(idle, false)).toBeNull()
+
+    const offline = [cam('a', 'disconnected', { value: 'unknown', writable: false })]
+    expect(recordAllKeyState(offline, true)).toEqual({ state: 0, title: 'ALL\n—' })
+    expect(recordAllCommands(offline, true)).toBeNull()
   })
 })
 

@@ -104,6 +104,9 @@ public final class PTPIPTransport: PTPTransport, @unchecked Sendable {
                 // changing it here would fire a premature state-change callback to the backend.
                 throw PTPError.authenticationFailed
             }
+            if reason == .busy {
+                throw PTPError.busy
+            }
             throw PTPError.disconnected
         default:
             throw PTPError.unexpectedPacket("Expected Init_Command_Ack")

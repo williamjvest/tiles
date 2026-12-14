@@ -172,13 +172,14 @@ enum BlackmagicRESTStateMapper {
             state.batteryPercent = power.batteries?.first?.chargeRemainingPercent
             state.batteryVolts = volts(power.milliVolt ?? power.batteries?.first?.milliVolt)
             state.powerSource = powerSourceLabel(power.source)
+            state.alerts = batteryAlerts(statusFlagsPerBattery: power.batteries?.compactMap(\.statusFlags) ?? [])
         }
 
-        // Media remaining
+        // Media remaining (single primary reading + per-slot list for dual-card MediaTile)
         if let ws = p.workingset {
-            let disks = ws.workingset?.compactMap { $0 } ?? []
-            let active = disks.first { $0.activeDisk == true } ?? disks.first
-            state.mediaRemainingMinutes = active?.remainingRecordTime.map { $0 / 60 }
+            let mapped = mediaSlots(from: ws.workingset ?? [], isRecording: state.recording.state == .recording)
+            state.mediaSlots = mapped.slots
+            state.mediaRemainingMinutes = mapped.primary
         }
 
         if let range = p.dynamicRange?.dynamicRange {
@@ -398,14 +399,15 @@ enum BlackmagicRESTStateMapper {
 
         case "/media/workingset":
             if let slots = dict["workingset"] as? [Any] {
-                let disks = slots.compactMap { $0 as? [String: Any] }
-                let active = disks.first { $0["activeDisk"] as? Bool == true } ?? disks.first
-                state.mediaRemainingMinutes = (active?["remainingRecordTime"] as? Int).map { $0 / 60 }
+                let mapped = mediaSlots(fromRaw: slots, isRecording: state.recording.state == .recording)
+                state.mediaSlots = mapped.slots
+                state.mediaRemainingMinutes = mapped.primary
             }
 
         case "/camera/power":
             if let batteries = dict["batteries"] as? [[String: Any]] {
                 state.batteryPercent = batteries.first?["chargeRemainingPercent"] as? Int
+                state.alerts = batteryAlerts(statusFlagsPerBattery: batteries.compactMap { $0["statusFlags"] as? [String] })
             }
             if let source = dict["source"] as? String { state.powerSource = powerSourceLabel(source) }
             if let milliVolt = dict["milliVolt"] as? Int ?? (dict["batteries"] as? [[String: Any]])?.first?["milliVolt"] as? Int {
@@ -593,6 +595,40 @@ enum BlackmagicRESTStateMapper {
         guard let min = desc.apertureStop?.min, let max = desc.apertureStop?.max, max > min else { return [] }
         let inside = Stops.fNumbers.filter { $0 > min + 0.05 && $0 < max - 0.05 }
         return [min] + inside + [max]
+    }
+
+    /// Per-slot media state from `/media/workingset` (non-nil entries, preserving slot index as 1-based label).
+    private static func mediaSlots(from entries: [WorkingSetEntry?], isRecording: Bool) -> (slots: [MediaSlot], primary: Int?) {
+        var slots: [MediaSlot] = []
+        for (pos, entry) in entries.enumerated() {
+            guard let entry, let secs = entry.remainingRecordTime else { continue }
+            let slotNum = (entry.index ?? pos) + 1
+            let active = entry.activeDisk == true
+            slots.append(MediaSlot(label: "\(slotNum)", remainingMinutes: secs / 60,
+                                   isActive: active, isRecording: active && isRecording))
+        }
+        if slots.count == 1 && !slots[0].isActive {
+            slots[0].isActive = true
+            slots[0].isRecording = isRecording
+        }
+        let primary = slots.first(where: \.isActive)?.remainingMinutes ?? slots.first?.remainingMinutes
+        return (slots, primary)
+    }
+
+    private static func mediaSlots(fromRaw rawSlots: [Any], isRecording: Bool) -> (slots: [MediaSlot], primary: Int?) {
+        let entries: [WorkingSetEntry?] = rawSlots.map { item in
+            guard let d = item as? [String: Any] else { return nil }
+            return WorkingSetEntry(
+                index: d["index"] as? Int,
+                activeDisk: d["activeDisk"] as? Bool,
+                volume: d["volume"] as? String,
+                deviceName: d["deviceName"] as? String,
+                remainingRecordTime: d["remainingRecordTime"] as? Int,
+                remainingSpace: d["remainingSpace"] as? Int,
+                clipCount: d["clipCount"] as? Int
+            )
+        }
+        return mediaSlots(from: entries, isRecording: isRecording)
     }
 
     static func standardFrameRates() -> [String] {
@@ -819,6 +855,7 @@ struct WorkingSetResponse: Decodable, Sendable {
 }
 
 struct WorkingSetEntry: Decodable, Sendable {
+    var index: Int?
     var activeDisk: Bool?
     var volume: String?
     var deviceName: String?
@@ -906,6 +943,19 @@ extension BlackmagicRESTStateMapper {
     static func tally(_ status: String) -> Choice<String> {
         let shown = tallyStatuses.first { $0.value == status }?.key ?? status
         return Choice(shown, options: ["Off", "Green", "Red"])
+    }
+
+    /// Camera warnings from `/camera/power` `batteries[].statusFlags` (Blackmagic REST API): critically low takes
+    /// precedence over low percentage/voltage, and a battery actively charging doesn't raise a low-battery warning.
+    static func batteryAlerts(statusFlagsPerBattery: [[String]]) -> [String] {
+        let discharging = statusFlagsPerBattery.filter { !$0.contains("Battery Is Charging") }
+        if discharging.contains(where: { $0.contains("Battery Is Critically Low") }) {
+            return ["Battery critical"]
+        }
+        if discharging.contains(where: { $0.contains("Battery Percentage Is Low") || $0.contains("Battery Voltage Is Low") }) {
+            return ["Low battery"]
+        }
+        return []
     }
 
     /// The voltage the camera runs on (/camera/power's `milliVolt`, else its battery's), in volts. On a DC input it's

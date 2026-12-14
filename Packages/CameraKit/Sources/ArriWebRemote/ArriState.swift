@@ -20,10 +20,14 @@ extension ArriReading {
         if let tc = timecodeParts ?? value(.timecode).flatMap(ArriFormat.timecode) {
             let rate = projectRate ?? (value(.fps)?.number ?? 24).rounded().asInt ?? 24
             let freeRun = snapshot.variables["TCIsFreeRun_Effective"]?.value.bool == true
+            let dropFrame = snapshot.variables["TCCountModeIsDrop_Effective"]?.value.bool
+                ?? snapshot.variables["TCCountModeIsDrop"]?.value.bool ?? false
             state.timecode = TimecodeClock(hours: tc.h, minutes: tc.m, seconds: tc.s, frames: tc.f, rate: max(rate, 1),
                                            fps: Double(max(rate, 1)), anchor: Date(),
-                                           isRunning: state.recording.state == .recording || freeRun)
+                                           isRunning: state.recording.state == .recording || freeRun,
+                                           isDropFrame: dropFrame)
         }
+        state.timecodeSettings = timecodeSettings()
         state.clipName = text(.clipName).flatMap { $0.isEmpty ? nil : $0 }
 
         // EI: the camera's own list, by its labels; else what it says it's at, read-only.
@@ -120,19 +124,34 @@ extension ArriReading {
         state.recordingFormat = [text(.sensorMode), text(.codec)].compactMap { $0 }.joined(separator: " · ")
             .nilIfEmpty
 
-        // The look: which one (a list of the camera's looks when it's an enum, else its name, read-only). An ARRI has
-        // its own false color, and its look reaches every output (and a ProRes recording it's burned into), so the
-        // LUT tile's FC swap is off.
-        if let look = activeLookName ?? text(.look), !look.isEmpty {
+        // The look: on an ALEXA Mini / Mini LF, LookActiveSlot (0–2) switches among Look1_Filename…Look3_Filename
+        // (locked while rolling, manual p. 37), and LooksInstalledTable adds any other installed looks loaded via
+        // LookLoad. Elsewhere, a look enum or read-only name. An ARRI has its own false color, and its look reaches
+        // every output (and a ProRes recording it's burned into), so the LUT tile's FC swap is off.
+        if let slotVar = snapshot.variables["LookActiveSlot"], let look = activeLookName {
+            var options: [String] = []
+            for entry in lookSlots where !options.contains(entry.name) {
+                options.append(entry.name)
+            }
+            if lookLoadID != nil {
+                for entry in installedLooks where !options.contains(entry.name) {
+                    options.append(entry.name)
+                }
+            }
+            if !options.contains(look) { options.insert(look, at: 0) }
+            state.lut = Choice(look, options: options,
+                               isWritable: !slotVar.readOnly && !lockedWhileRolling && options.count > 1)
+        } else if let look = text(.look), !look.isEmpty {
             let options = choices(.look).map(\.label)
             state.lut = Choice(look, options: options.isEmpty ? [look] : options,
                                isWritable: isWritable(.look) && !options.isEmpty)
         }
         state.offersFalseColorLUTSwap = false
 
-        // De-squeeze for the camera's displays.
-        if let ratio = text(.desqueeze) {
-            let options = choices(.desqueeze).map(\.label)
+        // De-squeeze for the camera's displays, normalized ("1.00" → "Off", "1.50" → "1.5x", "2.00" → "2.0x").
+        if let rawRatio = text(.desqueeze) {
+            let ratio = ArriFormat.desqueezeLabel(rawRatio)
+            let options = choices(.desqueeze).map { ArriFormat.desqueezeLabel($0.label) }
             state.desqueeze = Choice(ratio, options: options.isEmpty ? [ratio] : options,
                                      isWritable: isWritable(.desqueeze) && (!options.isEmpty || variable(.desqueeze)?.isBool == true))
         }
@@ -161,11 +180,14 @@ extension ArriReading {
         // Volts, as the camera's own display shows them, whatever the percentage: a battery that doesn't report one
         // would otherwise leave the tile grayed.
         state.batteryVolts = displayedVolts
+        let cards = cardSlots(isRecording: state.recording.state == .recording)
+        state.mediaSlots = cards
         if let seconds = cardSecondsLeft {
             state.mediaRemainingMinutes = (seconds / 60).rounded(.down).asInt
         } else if let left = value(.mediaRemaining)?.number {
             state.mediaRemainingMinutes = ArriFormat.minutes(left)
         }
+        state.alerts = alerts()
 
         // Clip naming: the camera letter and reel, where the camera lets them be set.
         var naming = FileNaming()
@@ -187,7 +209,13 @@ extension ArriReading {
         var monitorOutputs: [MonitorOutput] = outputs.compactMap { output in
             var overlays: [MonitorOverlay: Choice<Bool>] = [:]
             for (overlay, sw) in output.switches {
-                guard let variable = snapshot.variables[sw.variable], let on = sw.isOn(variable.value) else { continue }
+                guard let variable = snapshot.variables[sw.variable], let rawOn = sw.isOn(variable.value) else { continue }
+                let on: Bool
+                if let sel = exposureToolSelector(for: sw.variable, overlay: overlay) {
+                    on = rawOn && sel.isSelected
+                } else {
+                    on = rawOn
+                }
                 overlays[overlay] = Choice(on, options: [false, true],
                                            isWritable: !variable.readOnly && sw.canSwitch(variable))
             }
@@ -216,6 +244,23 @@ extension ArriReading {
         state.look = state.monitoring?.onEverywhere(.lut)
         state.falseColor = state.monitoring?.onEverywhere(.falseColor)
 
+        // Still capture to USB stick (ALEXA Mini / Mini LF: StillCapture command, requires USB1 OK when reported).
+        if stillCaptureID != nil {
+            let usbReady = snapshot.variables["USB1Status"].map { v in
+                token(of: "USB1Status")?.uppercased() == "OK" || v.value.number?.asInt == 2
+            } ?? true
+            state.canGrabStill = usbReady && recording() != true
+        }
+
+        // Audio meters & channel inputs (ALEXA Mini LF / Mini: AudioRec1..4LevelPeak in dBFS -50…0, AudioRec1..4Input).
+        let (meters, channels) = audioState()
+        state.audioMeterCount = meters.count
+        state.audioMeters = meters.isEmpty ? nil : meters
+        if let audioOn = snapshot.variables["AudioIsOn"]?.value.bool {
+            state.audioMetersMuted = !audioOn
+        }
+        state.audioChannels = channels
+
         // The camera's own Web Remote, a tap away.
         state.webRemoteURL = URL(string: "http://\(host)/")
 
@@ -228,10 +273,12 @@ extension ArriReading {
             let inPlayback = stateIsPlayback || (screenInPlayback && recording() != true)
             let speed = playbackSpeedToken
             let count = [value(.clipCountA)?.number, value(.clipCountB)?.number].compactMap { $0 }.reduce(0, +)
+            let inReview = inPlayback ? true : index.map { $0 >= 0 }
+            let playbackName = (inReview == true) ? (index.flatMap { clipTableName(at: $0) } ?? state.clipName) : state.clipName
             state.playback = PlaybackState(
                 isPlaying: speed.map { $0 != "PAUSE" && !$0.isEmpty },
-                inReview: inPlayback ? true : index.map { $0 >= 0 },
-                clipName: state.clipName,
+                inReview: inReview,
+                clipName: playbackName,
                 clipNumber: index.flatMap { $0 >= 0 ? $0 + 1 : nil },
                 clipCount: count > 0 ? count.asInt : nil,
                 capabilities: PlaybackCapabilities(playPause: true, stop: true, nextPrevious: true, seek: false,
@@ -242,13 +289,13 @@ extension ArriReading {
         }
     }
 
-    /// The AWB command to run: the page's own AWB button's (captured 2026-10-29) where the camera lists it, else any
-    /// AutoWB or AutoWhiteBalance command the camera names. nil: the camera has none.
+    /// The AWB command to run: the page's own AWB button's (ALEXA Mini 2026-10-29, Mini LF SUP 7.3) where the camera
+    /// lists it, else any AutoWB or AutoWhiteBalance command the camera names. nil: the camera has none.
     var autoWhiteBalanceID: String? {
         let ids = snapshot.commandIDs(named: "AutoWB") + snapshot.commandIDs(named: "AutoWhiteBalance")
-        return ids.contains(Self.pageAutoWhiteBalanceID) ? Self.pageAutoWhiteBalanceID : ids.first
+        return Self.pageAutoWhiteBalanceIDs.first(where: ids.contains) ?? ids.first
     }
-    static let pageAutoWhiteBalanceID = "_4da_Ua3pEeSjhp9JjGKhGQ"
+    static let pageAutoWhiteBalanceIDs = ["_4da_Ua3pEeSjhp9JjGKhGQ", "_OE9DCsnPEeWyY9WK027__sQ"]
 
     /// The project rate's number ("25", "23.976" → 24), when the camera has one.
     var projectRate: Int? {
@@ -278,14 +325,222 @@ extension ArriReading {
         return (h, m, s, n("TimecodeFrames") ?? 0)
     }
 
+    /// Timecode configuration on an ALEXA Mini: Free/Rec run (`TCIsFreeRun`), mode (`TCMode`), regen source
+    /// (`TCRegenSource`), connector mode (`TCConnectorMode`), drop-frame (`TCCountModeIsDrop`, gated on
+    /// `TCCountModeDropIsPossible`), and frame offset (`TCOffset`, −20…+20). All locked while rolling (manual p. 37).
+    func timecodeSettings() -> TimecodeSettings? {
+        var settings = TimecodeSettings()
+        if let v = variable(.tcFreeRun), let b = v.value.bool {
+            settings.freeRun = Choice(b, options: [false, true], isWritable: !v.readOnly && !lockedWhileRolling)
+        }
+        func enumChoice(_ field: ArriField) -> Choice<String>? {
+            guard let v = variable(field), let current = text(field), !current.isEmpty else { return nil }
+            var options = choices(field).map(\.label)
+            if !options.contains(current) { options.insert(current, at: 0) }
+            return Choice(current, options: options,
+                          isWritable: !v.readOnly && !lockedWhileRolling && options.count > 1)
+        }
+        settings.mode = enumChoice(.tcMode)
+        settings.regenSource = enumChoice(.tcRegenSource)
+        settings.connectorMode = enumChoice(.tcConnectorMode)
+        if let v = variable(.tcDropFrame), let b = v.value.bool {
+            let possible = snapshot.variables["TCCountModeDropIsPossible"]?.value.bool ?? true
+            settings.dropFrame = Choice(b, options: [false, true],
+                                        isWritable: !v.readOnly && possible && !lockedWhileRolling)
+        }
+        if let v = variable(.tcOffset), let current = v.value.number?.asInt {
+            let low = v.min?.asInt ?? -20
+            let high = v.max?.asInt ?? 20
+            let options = (high >= low && high - low <= 200) ? Array(low...high) : [current]
+            let all = options.contains(current) ? options : (options + [current]).sorted()
+            settings.offset = Choice(current, options: all,
+                                     isWritable: !v.readOnly && !lockedWhileRolling && all.count > 1)
+        }
+        settings.canSetTimecode = !lockedWhileRolling && tcSetToSystemTimeID != nil
+        return settings.isEmpty ? nil : settings
+    }
+
+    /// The `LookLoad` command ID: Mini LF SUP 7.3's `_YHSc0AYxEempiIbrRT__HvA`, else the first `LookLoad`.
+    var lookLoadID: String? {
+        let ids = snapshot.commandIDs(named: "LookLoad")
+        return ids.contains("_YHSc0AYxEempiIbrRT__HvA") ? "_YHSc0AYxEempiIbrRT__HvA" : ids.first
+    }
+
+    /// The `StillCapture` command ID (user-button frame grab to USB1): `_O_7PB58DEeO3soDVkHUpEQ`, else first.
+    var stillCaptureID: String? {
+        let ids = snapshot.commandIDs(named: "StillCapture")
+        return ids.contains("_O_7PB58DEeO3soDVkHUpEQ") ? "_O_7PB58DEeO3soDVkHUpEQ" : ids.first
+    }
+
+    /// The `TCSet` command ID that sets timecode to the camera's internal system clock (Mini LF SUP 7.3).
+    var tcSetToSystemTimeID: String? {
+        let ids = snapshot.commandIDs(named: "TCSet")
+        return ids.contains("_v66coBD__EemDIpu2By7vHQ") ? "_v66coBD__EemDIpu2By7vHQ" : nil
+    }
+
+    /// Installed looks in `LooksInstalledTable` (`[[flags, removable, ..., "Filename.aml", ...]]`).
+    var installedLooks: [(index: Int, name: String)] {
+        installedLookEntries.map { ($0.index, $0.displayName) }
+    }
+
+    /// Raw installed look filenames and whether each is user-removable/renamable (row[1] == true; factory ARRI 709 is false).
+    var installedLookEntries: [(index: Int, filename: String, displayName: String, userModifiable: Bool)] {
+        guard case .other(let text)? = snapshot.variables["LooksInstalledTable"]?.value,
+              let rows = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[Any]] else { return [] }
+        return rows.enumerated().compactMap { index, row in
+            guard let raw = row.first(where: { $0 is String }) as? String else { return nil }
+            let name = Self.stripLookExtension(raw)
+            guard !name.isEmpty else { return nil }
+            let modifiable = (row.count > 1 ? (row[1] as? Bool) : nil) ?? (name.uppercased() != "ARRI 709")
+            return (index, raw, name, modifiable)
+        }
+    }
+
+    /// The index in `LooksInstalledTable` for a display look name.
+    func installedLookIndex(named target: String) -> Int? {
+        installedLooks.first { $0.name == target }?.index
+    }
+
+    /// Paired `*ExposureTool` enum selector (Zebra vs False Color) for an output whose switch is `*ExposureToolIsOn`.
+    func exposureToolSelector(for switchVariable: String,
+                              overlay: MonitorOverlay) -> (variable: String, target: Int, isSelected: Bool)? {
+        guard overlay == .falseColor || overlay == .zebra, switchVariable.hasSuffix("ExposureToolIsOn") else { return nil }
+        let selectorName = String(switchVariable.dropLast(4))
+        guard let selectorVar = snapshot.variables[selectorName], selectorVar.isEnum else { return nil }
+        let needle = overlay == .falseColor ? "false" : "zebra"
+        guard let target = selectorVar.enumIndexes.first(where: {
+            catalog.label(variable: selectorName, index: $0)?.lowercased().contains(needle) == true
+        }) else { return nil }
+        return (selectorName, target, selectorVar.value.number?.asInt == target)
+    }
+
+    /// Live 4-channel audio meters (`AudioRec1..4LevelPeak`, −50…0 dBFS → 0…1) and channel inputs (`AudioRec1..4Input`).
+    func audioState() -> (meters: [Double], channels: [AudioChannel]) {
+        var meters: [Double] = []
+        var channels: [AudioChannel] = []
+        for idx in 1...4 {
+            if let peak = snapshot.variables["AudioRec\(idx)LevelPeak"]?.value.number {
+                meters.append(max(0, min(1, (peak + 50) / 50)))
+            }
+            let inputVarName = "AudioRec\(idx)Input"
+            if let inputVar = snapshot.variables[inputVarName], let currentIdx = inputVar.value.number?.asInt {
+                let currentLabel = catalog.label(variable: inputVarName, index: currentIdx) ?? "\(currentIdx)"
+                var options = inputVar.enumIndexes.filter { inputVar.selectable($0) }
+                    .compactMap { catalog.label(variable: inputVarName, index: $0) }
+                if !options.contains(currentLabel) { options.insert(currentLabel, at: 0) }
+                let inputChoice = Choice(currentLabel, options: options,
+                                         isWritable: !inputVar.readOnly && options.count > 1)
+                channels.append(AudioChannel(id: idx - 1, input: inputChoice,
+                                             isAvailable: currentLabel.lowercased() != "off"))
+            }
+        }
+        return (meters, channels)
+    }
+
+    /// Clip filename at `index` from `ClipTableCardB` (or `ClipTableCardA`), where each row ends with the filename.
+    func clipTableName(at index: Int) -> String? {
+        guard index >= 0 else { return nil }
+        let active = snapshot.variables["PlaybackMediumActive"]?.value.number?.asInt
+        let tableName = active == 1 ? "ClipTableCardA" : "ClipTableCardB"
+        guard case .other(let text)? = snapshot.variables[tableName]?.value,
+              let rows = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[Any]],
+              index < rows.count else { return nil }
+        return rows[index].last(where: { $0 is String }) as? String
+    }
+
+    /// Strip a look file's extension (.aml, .alf, .alf4, .cube, .xml) for display.
+    static func stripLookExtension(_ raw: String) -> String {
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ["aml", "alf", "alf4", "cube", "xml"].contains(ext) ? (name as NSString).deletingPathExtension : name
+    }
+
+    /// The loaded look slots on an ALEXA Mini: Look1_Filename…Look3_Filename (slots 0–2) when LookActiveSlot exists.
+    var lookSlots: [(slot: Int, name: String)] {
+        guard snapshot.variables["LookActiveSlot"] != nil else { return [] }
+        return (0..<3).compactMap { slot in
+            guard let raw = snapshot.variables["Look\(slot + 1)_Filename"]?.value.string else { return nil }
+            let name = Self.stripLookExtension(raw)
+            return name.isEmpty ? nil : (slot, name)
+        }
+    }
+
+    /// The slot index (0–2) to write to `LookActiveSlot` for a display look name.
+    func lookSlot(named target: String) -> Int? {
+        if let active = snapshot.variables["LookActiveSlot"]?.value.number?.asInt,
+           let activeName = activeLookName, activeName == target {
+            return active
+        }
+        return lookSlots.first { $0.name == target }?.slot
+    }
+
     /// The look in use on an ALEXA Mini: slot LookActiveSlot (0–2) of Look1_Filename… Look3_Filename, without its
     /// extension.
     var activeLookName: String? {
         guard let slot = snapshot.variables["LookActiveSlot"]?.value.number?.asInt,
-              let name = snapshot.variables["Look\(slot + 1)_Filename"]?.value.string?.trimmingCharacters(in: .whitespaces),
-              !name.isEmpty else { return nil }
-        let ext = (name as NSString).pathExtension.lowercased()
-        return ["aml", "alf", "alf4", "cube", "xml"].contains(ext) ? (name as NSString).deletingPathExtension : name
+              let raw = snapshot.variables["Look\(slot + 1)_Filename"]?.value.string else { return nil }
+        let name = Self.stripLookExtension(raw)
+        return name.isEmpty ? nil : name
+    }
+
+    /// Camera warnings surfaced on the Label tile (`CameraState.alerts`): temperature, recording/media failures,
+    /// low supply battery, card trouble (`CardAStatus`/`CardBStatus` + EOL), and high fan noise.
+    func alerts() -> [String] {
+        func flag(_ name: String) -> Bool { snapshot.variables[name]?.value.bool == true }
+        var out: [String] = []
+
+        if flag("TemperatureCameraHighWarning") || flag("TemperatureSensorHighWarning") {
+            out.append("Overheating")
+        }
+        if flag("TemperatureMediaHighWarning") { out.append("Media overheating") }
+        if flag("TemperatureSensorLowWarning") { out.append("Sensor cold") }
+
+        if flag("MessageEventRecHasStoppedUnexpectedly") { out.append("Recording stopped") }
+        if flag("MessageEventRecStartHasFailed") { out.append("Rec start failed") }
+        if flag("MessageEventRecordingFrameDrops") { out.append("Dropped frames") }
+        if flag("MessageEventRecStopWriteRateHasDecreased") { out.append("Media too slow") }
+        if flag("MessageEventMediaHasWriteError") { out.append("Media write error") }
+        if flag("MessageEventAudioRecHasFailed") { out.append("Audio rec failed") }
+
+        // Bat1State / Bat2State enum tokens: ["OK", "Low", "NotPresent"]. Warn when a present supply is Low
+        // and no other supply is OK.
+        let batStates: [String] = ["Bat1State", "Bat2State"].compactMap { name in
+            guard let index = snapshot.variables[name]?.value.number?.asInt else { return nil }
+            if let tok = token(of: name)?.lowercased() { return tok }
+            switch index {
+            case 0: return "ok"
+            case 1: return "low"
+            case 2: return "notpresent"
+            default: return nil
+            }
+        }
+        if batStates.contains("low") && !batStates.contains("ok") {
+            out.append("Low battery")
+        }
+
+        // CardAStatus / CardBStatus trouble states (CardStatus tokens from the Mini's page script, case-insensitive).
+        for (slot, statusVar, eolVar) in [("A", "CardAStatus", "CardALifetimeEndedWarning"),
+                                          ("B", "CardBStatus", "CardBLifetimeEndedWarning")] {
+            var cardAlert: String?
+            if let tok = token(of: statusVar)?.lowercased() {
+                switch tok {
+                case "failed", "error": cardAlert = "Card \(slot): error"
+                case "tooslow", "slow": cardAlert = "Card \(slot): too slow"
+                case "unformatted": cardAlert = "Card \(slot): needs formatting"
+                case "invalid": cardAlert = "Card \(slot): invalid"
+                case "endoflifetime", "eol": cardAlert = "Card \(slot): end of life"
+                case "cold": cardAlert = "Card \(slot): too cold"
+                default: break
+                }
+            }
+            if let cardAlert { out.append(cardAlert) }
+            if flag(eolVar), cardAlert != "Card \(slot): end of life" {
+                out.append("Card \(slot): end of life")
+            }
+        }
+
+        if flag("FanNoiseHighWarning") { out.append("Fan noise high") }
+        return out
     }
 
     /// An LDS lens's iris as the Mini shows it: LDSIrisFullStops ("T 2.8") plus LDSIrisSubStops in tenths, thirds
@@ -336,6 +591,23 @@ extension ArriReading {
             order = [.reelCardB, .reelCardA, .reel]
         }
         return order.first { variable($0) != nil }
+    }
+
+    /// Per-card media slots from an ALEXA Mini's CardA… / CardB… variables: every present card (Card…Status != 0)
+    /// with its minutes remaining and whether it is the selected/recording slot (`CardBIsSelected`).
+    func cardSlots(isRecording: Bool) -> [MediaSlot] {
+        func present(_ card: String) -> Bool { (snapshot.variables["Card\(card)Status"]?.value.number ?? 0) != 0 }
+        let a = present("A"), b = present("B")
+        let selected: String? = (a && b)
+            ? (snapshot.variables["CardBIsSelected"]?.value.bool == true ? "B" : "A")
+            : (a ? "A" : (b ? "B" : nil))
+        return ["A", "B"].compactMap { card in
+            guard present(card),
+                  let secs = snapshot.variables["Card\(card)CapacityRemain_Raw"]?.value.number, secs >= 0,
+                  let mins = (secs / 60).rounded(.down).asInt else { return nil }
+            let active = card == selected
+            return MediaSlot(label: card, remainingMinutes: mins, isActive: active, isRecording: active && isRecording)
+        }
     }
 
     /// Seconds of recording left on the card in use, from an ALEXA Mini's CardA… / CardB… variables: the card that's

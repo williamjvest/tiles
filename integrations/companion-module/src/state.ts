@@ -1,4 +1,4 @@
-import type { Camera, Page, RadioStatus, AnyField, FieldName, PlaybackState } from './protocol.js'
+import type { Camera, Page, RadioStatus, AnyField, FieldName, PlaybackState, RecordField } from './protocol.js'
 
 export interface TwccState {
 	// Keyed by camera ID (UUID)
@@ -89,6 +89,8 @@ export function markAllUnknown(state: TwccState): void {
 		const rec = cam.fields.record
 		if (rec) rec.value = 'unknown'
 		cam.playback = null
+		cam.canGrabStill = undefined
+		cam.lastStill = null
 	}
 }
 
@@ -108,4 +110,60 @@ export function applyCamerasUpdate(state: TwccState, cameras: Camera[]): void {
 	for (const cam of cameras) {
 		state.cameras.set(cam.id, cam)
 	}
+}
+
+/** Cameras on the app's current page (in page order), skipping any unknown IDs. */
+export function currentPageCameras(state: TwccState): Camera[] {
+	const page = state.currentPageId ? state.pages.get(state.currentPageId) : undefined
+	if (!page) return []
+	const out: Camera[] = []
+	for (const id of page.cameras) {
+		const cam = state.cameras.get(id)
+		if (cam) out.push(cam)
+	}
+	return out
+}
+
+export interface RecordAllSummary {
+	total: number
+	reachable: Camera[]
+	rolling: Camera[]
+	idle: Camera[]
+	anyPending: boolean
+}
+
+/**
+ * Snapshot of current-page recording readiness, mirroring Tiles' RecordAllTile and the Stream Deck Record All key.
+ * Offline or unknown-REC cameras are excluded from `reachable` so they never hold up the rest of the page.
+ */
+export function recordAllSummary(state: TwccState): RecordAllSummary {
+	const pageCameras = currentPageCameras(state)
+	const reachable: Camera[] = []
+	const rolling: Camera[] = []
+	const idle: Camera[] = []
+	let anyPending = false
+	for (const cam of pageCameras) {
+		if (cam.connection !== 'connected') continue
+		const rec = cam.fields.record as RecordField | undefined
+		if (!rec || rec.value === 'unknown') continue
+		reachable.push(cam)
+		if (rec.value === 'recording') rolling.push(cam)
+		else if (rec.value === 'idle') idle.push(cam)
+		if (rec.request) anyPending = true
+	}
+	return { total: pageCameras.length, reachable, rolling, idle, anyPending }
+}
+
+/**
+ * What a Record All press sends: with any camera rolling, stops only the rolling reachable ones; otherwise
+ * starts every idle reachable one. A pending start holds a second start, never a stop.
+ */
+export function recordAllCommands(state: TwccState): Array<{ cameraID: string; value: 'recording' | 'idle' }> {
+	const { reachable, rolling, idle, anyPending } = recordAllSummary(state)
+	if (reachable.length === 0) return []
+	if (rolling.length > 0) {
+		return rolling.map((c) => ({ cameraID: c.id, value: 'idle' as const }))
+	}
+	if (anyPending) return []
+	return idle.map((c) => ({ cameraID: c.id, value: 'recording' as const }))
 }

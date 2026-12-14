@@ -61,10 +61,34 @@ public enum NetworkCameras {
                             try? await Task.sleep(for: .milliseconds(250))
                         }
                     }
+                    group.addTask {
+                        let adverts = ArriAdverts.shared
+                        adverts.start()
+                        var told = Set<String>()
+                        let end = ContinuousClock.now + .seconds(seconds)
+                        while ContinuousClock.now < end, !Task.isCancelled {
+                            adverts.resolveEveryAdvert()
+                            for camera in arri(adverts.adverts, resolved: adverts.resolved)
+                            where told.insert(camera.host).inserted {
+                                continuation.yield(camera)
+                            }
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                    }
                 }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// ARRI cameras advertising `_cap._tcp` over Bonjour (e.g. `MINI-LF-00001`), deduplicated by instance name.
+    static func arri(_ adverts: [ArriAdverts.Advert], resolved: [String: String]) -> [NetworkCamera] {
+        var seen = Set<String>()
+        return adverts.compactMap { advert in
+            guard let host = resolved[ArriAdverts.key(advert)], seen.insert(advert.instanceName).inserted else { return nil }
+            let model = advert.instanceName == advert.displayName ? nil : advert.instanceName
+            return NetworkCamera(host: host, maker: .arri, name: advert.displayName, model: model)
         }
     }
 

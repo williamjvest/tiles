@@ -169,11 +169,25 @@ final class VeniceBackendTests: XCTestCase {
     }
 
     /// Storage.Media.AvailableTime is seconds: 2770 is 46 minutes. Values under 1000 must not be treated as minutes
-    /// directly, as that would misread them (600 s is 10 minutes, not 600).
+    /// directly, as that would misread them (600 s is 10 minutes, not 600). Dual AXS cards report both slots plus
+    /// which one is active/recording via System.Storage and Storage.Media.Recording.
     func testMediaTimeIsSeconds() async throws {
         try await until("46 min") { $0.mediaRemainingMinutes == 46 }
         camera.bodyChange(["Storage.Media.AvailableTime": ["media.1": 0, "media.2": 0, "media.4": 0, "media.5": 600]])
         try await until("10 min") { $0.mediaRemainingMinutes == 10 }
+
+        camera.bodyChange([
+            "Storage.Drive.Status": ["media.1": "None", "media.2": "None", "media.4": "Mounted", "media.5": "Mounted"],
+            "Storage.Media.AvailableTime": ["media.1": 0, "media.2": 0, "media.4": 1800, "media.5": 5400],
+            "System.Storage": ["recorder": ["media.5"], "player": ["media.5"]],
+            "Storage.Media.Recording": ["media.1": "NotRecording", "media.2": "NotRecording", "media.4": "NotRecording", "media.5": "Recording"],
+        ])
+        try await until("dual AXS slots with B recording") {
+            $0.mediaSlots == [
+                MediaSlot(label: "A", remainingMinutes: 30, isActive: false, isRecording: false),
+                MediaSlot(label: "B", remainingMinutes: 90, isActive: true, isRecording: true),
+            ] && $0.mediaRemainingMinutes == 90
+        }
     }
 
     func testALookChangedOnTheBodyFollows() async throws {
@@ -311,6 +325,80 @@ final class VeniceBackendTests: XCTestCase {
         try await until("connected again") { $0.connection == .connected }
         await backend.send(.setDesqueeze("1.3x"))
         try await until("1.3x") { $0.desqueeze?.value == "1.3x" }
+    }
+
+    func testCameraWarningsAndPowerSourceSurfaceOnState() async throws {
+        // Baseline healthy VENICE 2 on battery has no alerts and nil powerSource.
+        XCTAssertTrue(latest.value.alerts.isEmpty)
+        XCTAssertNil(latest.value.powerSource)
+
+        // Partial map notification on temperature (Imager Over) merges with cam/RR and raises Overheating.
+        camera.bodyChange(["Camcorder.Status.Temperture.Error": ["Imager": "Over"]])
+        try await until("overheating") { $0.alerts == ["Overheating"] }
+
+        // External recorder overheating adds Recorder overheating alongside Overheating.
+        camera.bodyChange(["Camcorder.Status.Temperture.Error": ["RR": "Over"]])
+        try await until("recorder overheating") { $0.alerts == ["Overheating", "Recorder overheating"] }
+
+        // Clearing both returns to clean.
+        camera.bodyChange(["Camcorder.Status.Temperture.Error": ["cam": "Normal", "Imager": "Normal", "RR": "Normal"]])
+        try await until("temps normal") { $0.alerts.isEmpty }
+
+        // Battery NearEnd / End on Battery vs DC power source.
+        camera.bodyChange(["Camcorder.Status.Battery.Volume.Error": ["cam": "NearEnd"]])
+        try await until("low battery") { $0.alerts == ["Low battery"] }
+        camera.bodyChange(["Camcorder.Status.Battery.Volume.Error": ["cam": "End"]])
+        try await until("battery critical") { $0.alerts == ["Battery critical"] }
+
+        camera.bodyChange(["System.Battery.Active.Type": "DC"])
+        try await until("dc power") { $0.powerSource == "DC" && $0.alerts == ["Voltage critical"] }
+        camera.bodyChange(["Camcorder.Status.Battery.Volume.Error": ["cam": "NearEnd"]])
+        try await until("low voltage") { $0.alerts == ["Low voltage"] }
+        camera.bodyChange(["Camcorder.Status.Battery.Volume.Error": ["cam": "Normal"], "System.Battery.Active.Type": "Battery"])
+        try await until("power normal") { $0.powerSource == nil && $0.alerts.isEmpty }
+
+        // External recorder errors and clip-name mismatch.
+        camera.bodyChange([
+            "Camcorder.Status.ExtIF.Error": ["RR": true],
+            "Camcorder.Status.Firmware.MismatchError": ["RR": true],
+            "Camcorder.Status.Clip.Name.MismatchError": ["cam": true],
+        ])
+        try await until("recorder + clip mismatch") {
+            $0.alerts == ["Recorder interface error", "Recorder firmware mismatch", "Clip name mismatch"]
+        }
+        camera.bodyChange([
+            "Camcorder.Status.ExtIF.Error": ["RR": false],
+            "Camcorder.Status.Firmware.MismatchError": ["RR": false],
+            "Camcorder.Status.Clip.Name.MismatchError": ["cam": false],
+        ])
+        try await until("cleared") { $0.alerts.isEmpty }
+
+        // Card trouble: mounted slot B warns, unmounted slot A is ignored.
+        camera.bodyChange([
+            "Storage.Media.File.Status": ["media.1": "Normal", "media.2": "Normal", "media.4": "ReadOnly", "media.5": "ManagementAreaDamaged"],
+            "Storage.Media.WriteProtected": ["media.1": false, "media.2": false, "media.4": true, "media.5": true],
+        ])
+        try await until("card B errors") {
+            $0.alerts == ["Card B: database error", "Card B: write-protected"]
+        }
+        camera.bodyChange([
+            "Storage.Media.File.Status": ["media.1": "Normal", "media.2": "Normal", "media.4": "Normal", "media.5": "ReadOnly"],
+            "Storage.Media.WriteProtected": ["media.1": false, "media.2": false, "media.4": false, "media.5": true],
+        ])
+        try await until("card B read-only dedupes write-protected") {
+            $0.alerts == ["Card B: read-only"]
+        }
+        camera.bodyChange([
+            "Storage.Media.File.Status": ["media.1": "Normal", "media.2": "Normal", "media.4": "Normal", "media.5": "Normal"],
+            "Storage.Media.WriteProtected": ["media.1": false, "media.2": false, "media.4": false, "media.5": false],
+        ])
+        try await until("cards clean") { $0.alerts.isEmpty }
+
+        // Generic Warning falls back to "Camera warning" only when no specific warning is active.
+        camera.bodyChange(["Camcorder.Status.Warning": ["cam": true]])
+        try await until("generic warning") { $0.alerts == ["Camera warning"] }
+        camera.bodyChange(["Camcorder.Status.Temperture.Error": ["cam": "Over"]])
+        try await until("specific overrides generic") { $0.alerts == ["Overheating"] }
     }
 }
 

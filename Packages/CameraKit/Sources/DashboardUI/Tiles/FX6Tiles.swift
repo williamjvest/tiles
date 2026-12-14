@@ -84,6 +84,39 @@ struct ECSTile: View {
     }
 }
 
+/// Slow shutter (SLS): on or off in the header (`0xD014`) and accumulated frames as a picker (`0xD015`: 2F–64F).
+struct SlowShutterTile: View {
+    let camera: CameraController
+    @Environment(\.tileScale) private var s
+
+    var body: some View {
+        let slow = camera.state.slowShutter
+        let on = slow?.on.shown == true
+        let frames = slow?.frames
+        let controllable = camera.state.connection.isControllable
+        let text: String = {
+            if let f = frames?.shown, f > 0 { return "\(f)F" }
+            return on ? "—" : "Off"
+        }()
+        Tile(tint: camera.slot.tint, isEnabled: slow != nil) {
+            TileFrame(caption: "Slow Shutter", valueWins: true) { oneLine, size in
+                PickerValue(
+                    text: text,
+                    size: Theme.valueSize(oneLine: oneLine, height: size.height, max: Theme.textValueMax, scale: s),
+                    options: frames?.options ?? [],
+                    title: { "\($0)F" },
+                    isLive: controllable && frames?.isWritable == true
+                ) { camera.send(.setSlowShutterFrames($0)) }
+            } accessory: { _ in
+                PillToggle(title: on ? "On" : "Off", lit: on, isEnabled: controllable && slow?.on.isWritable == true) {
+                    camera.send(.setSlowShutter(!on))
+                }
+                .fixedSize()
+            }
+        }
+    }
+}
+
 /// The focus or zoom driven from the tile: held, each arrow drives its way at the speed picked, and letting go stops
 /// it. The camera keeps a motor going until it's told to stop, so a held arrow renews the drive every 200 ms and the
 /// backend stops the motor when that stops (`CameraCommand.driveFocus`). For the focus, a bar shows where it is, near on

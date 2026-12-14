@@ -8,6 +8,19 @@ extension VeniceCameraBackend {
     static let ndLabels = ["Clear", "0.3", "0.6", "0.9", "1.2", "1.5", "1.8", "2.1", "2.4"]
     static let flipImage = "P.System.Menu.FlipImage"
     static let batteryVolts = "System.Battery.Active.Remain.Voltage"
+    static let batteryType = "System.Battery.Active.Type"
+    static let driveStatus = "Storage.Drive.Status"
+    static let mediaRecording = "Storage.Media.Recording"
+    static let mediaFileStatus = "Storage.Media.File.Status"
+    static let mediaWriteProtected = "Storage.Media.WriteProtected"
+    static let systemStorage = "System.Storage"
+    // Warning/error status properties (VENICE 2 ErrorConverter.js / ClipNameConverter.js; note Sony's "Temperture").
+    static let statusWarning = "Camcorder.Status.Warning"
+    static let statusTemperatureError = "Camcorder.Status.Temperture.Error"
+    static let statusBatteryError = "Camcorder.Status.Battery.Volume.Error"
+    static let statusExtIFError = "Camcorder.Status.ExtIF.Error"
+    static let statusFirmwareMismatch = "Camcorder.Status.Firmware.MismatchError"
+    static let statusClipNameMismatch = "Camcorder.Status.Clip.Name.MismatchError"
     // VENICE 2's Clip Naming and TC/Media menus (WebMenu.js, savona-2.9.4).
     static let clipCameraID = "P.System.Menu.ClipnamingCameraid"        // "66" = B (ASCII)
     static let clipReel = "P.System.Menu.ClipnamingReelNum"             // "20" = reel 020

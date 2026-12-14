@@ -14,6 +14,8 @@ public final class FakePTPIPCamera: @unchecked Sendable {
     public struct Config {
         /// Whether to reject Init_Command_Request (simulates user denying pairing)
         public var rejectInit: Bool = false
+        /// Answer Init_Command_Request with Init_Fail(.busy) — another controller holds the camera.
+        public var busyInit: Bool = false
         /// Delay before sending Init_Command_Ack (simulates camera approval wait)
         public var approvalDelay: TimeInterval = 0
         /// Whether SDIO_OpenSession returns Parameter_Not_Supported (FX6/BURANO-style)
@@ -289,6 +291,11 @@ public final class FakePTPIPCamera: @unchecked Sendable {
             // Parse GUID
             if payload.count >= 16 {
                 connectionGUID = UUID(bytes: Data(payload[payload.startIndex..<payload.startIndex+16]))
+            }
+            if config.busyInit {
+                sendInitFail(reason: .busy, on: conn)
+                if cmdConnection === conn { cmdConnection = nil }
+                return
             }
             if config.rejectInit {
                 sendInitFail(reason: .rejected, on: conn)

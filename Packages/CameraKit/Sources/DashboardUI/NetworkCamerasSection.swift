@@ -23,8 +23,8 @@ struct NetworkCamerasSection: View {
                     Text("Looking for cameras…").foregroundStyle(Theme.sheet.secondaryText)
                 }
             } else if cameras.isEmpty && searched {
-                Text("None found. A Sony camera shows up here once it's on this network with Camera Remote Control on, a "
-                     + "Blackmagic camera once it's on the network at all.")
+                Text("None found. A Sony camera shows up here with Camera Remote Control on, a Blackmagic camera once "
+                     + "it's on the network, and an ARRI camera with CAP Server on.")
                     .font(.callout)
                     .foregroundStyle(Theme.sheet.secondaryText)
             }
@@ -41,8 +41,8 @@ struct NetworkCamerasSection: View {
                 .accessibilityLabel("Search again")
             }
         } footer: {
-            FooterText("Sony and Blackmagic cameras. ARRI cameras and Sony's VENICE don't announce themselves on the "
-                       + "network, so type their address. Tap one to use it.")
+            FooterText("Sony, Blackmagic, and ARRI cameras (CAP Server on). Sony's VENICE doesn't announce itself on "
+                       + "the network, so type its address. Tap one to use it.")
         }
         .task { if !searched { await search() } }
     }

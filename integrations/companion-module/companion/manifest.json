@@ -5,7 +5,7 @@
   "name": "Tiles — Camera Control",
   "shortname": "Tiles",
   "description": "Controls cinema cameras through the Control API of Tiles on iPhone, iPad or Mac.",
-  "version": "0.6.0",
+  "version": "2026.12.13",
   "license": "MIT",
   "maintainers": [
     {

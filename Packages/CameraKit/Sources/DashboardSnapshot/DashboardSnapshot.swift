@@ -17,6 +17,7 @@ actor GalleryNullBackend: CameraBackend {
 /// a headless Mac.
 ///
 ///     swift run dashboard-snapshot out.png [width] [height] [page name, e.g. "A+B"] [screen]
+///     swift run dashboard-snapshot --batch jobs.jsonl   # or "-" for stdin; one JSON job per line in one process
 ///
 /// `screen` is one of:
 ///   - `settings`, `camera-editor`, `page-editor` — AppKit-backed forms rendered through a real window.
@@ -31,89 +32,253 @@ actor GalleryNullBackend: CameraBackend {
 /// tile whose captions don't line up, and exits 2 after writing the image.
 @main
 struct DashboardSnapshot {
+    /// One render job in `--batch` JSONL mode: `{"output": "...", "width": 393, "height": 759, "mode": "window", "env": {...}, "log": "..."}`.
+    struct BatchJob: Decodable {
+        var output: String
+        var width: Double?
+        var height: Double?
+        var page: String?
+        var mode: String?
+        var env: [String: String]?
+        var log: String?
+    }
+
+    enum JobOutcome: Equatable {
+        case clean
+        case alignmentFailed
+        case renderFailed
+    }
+
+    /// Reuses a single offscreen NSWindow across batch renders so one process holds one WindowServer connection.
+    @MainActor
+    final class WindowHost {
+        private var window: NSWindow?
+
+        func render(_ view: some View, width: Double, height: Double, env: [String: String]) -> Data? {
+            let frame = NSRect(x: 0, y: 0, width: width, height: height)
+            let hosting = NSHostingView(rootView: view.frame(width: width, height: height))
+            hosting.frame = frame
+            let win: NSWindow
+            if let existing = window {
+                existing.setContentSize(NSSize(width: width, height: height))
+                win = existing
+            } else {
+                let created = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+                created.isReleasedWhenClosed = false
+                created.appearance = NSAppearance(named: .darkAqua)
+                window = created
+                win = created
+            }
+            win.contentView = hosting
+            // Let SwiftUI lay out and AppKit controls draw before capturing (CC_SNAPSHOT_WAIT=<s>: longer, for live view).
+            RunLoop.main.run(until: Date().addingTimeInterval(Double(env["CC_SNAPSHOT_WAIT"] ?? "") ?? 0.8))
+            // CC_SNAPSHOT_SCALE=2 draws at Retina density (a headless Mac's window backing is 1x).
+            let scale = Double(env["CC_SNAPSHOT_SCALE"] ?? "") ?? 1
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(height * scale), bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else {
+                win.contentView = nil
+                return nil
+            }
+            rep.size = NSSize(width: width, height: height)
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            let data = rep.representation(using: .png, properties: [:])
+            win.contentView = nil
+            return data
+        }
+
+        func close() {
+            window?.contentView = nil
+            window?.orderOut(nil)
+            window?.close()
+            window = nil
+        }
+    }
+
     @MainActor
     static func main() throws {
         _ = NSApplication.shared
-        // The phone's edit hint shows on the first two edits, counted in the defaults, so whether a snapshot of edit mode
-        // had it depended on how many were drawn before. Off, unless CC_SNAPSHOT_EDIT_HINT=1 asks for it.
-        UserDefaults.standard.set(ProcessInfo.processInfo.environment["CC_SNAPSHOT_EDIT_HINT"] == nil ? 2 : 0,
-                                  forKey: "editHintsShown")
-        // CC_SNAPSHOT_STYLE=outline: the look before Ink (ThemeStyle.all has the names).
-        if let name = ProcessInfo.processInfo.environment["CC_SNAPSHOT_STYLE"],
-           let style = ThemeStyle.all.first(where: { $0.name == name }) {
-            Theme.style = style
-        }
-        // CC_SNAPSHOT_APPEARANCE=custom: Settings → Appearance's custom colors on, at their start (white tiles, black
-        // text, black); CC_SNAPSHOT_CORNER=<points>: the tiles' corner radius.
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_APPEARANCE"] == "custom" {
-            ThemeStore.shared.appearance.customColors = true
-        }
-        if let corner = ProcessInfo.processInfo.environment["CC_SNAPSHOT_CORNER"].flatMap(Double.init) {
-            ThemeStore.shared.appearance.corner = corner
-        }
-        // CC_SNAPSHOT_OUTLINES=<points>: Appearance's tile outlines on, that wide.
-        if let width = ProcessInfo.processInfo.environment["CC_SNAPSHOT_OUTLINES"].flatMap(Double.init) {
-            ThemeStore.shared.appearance.outlines = true
-            ThemeStore.shared.appearance.outlineWidth = width
-        }
-        // CC_SNAPSHOT_TEXT_SIZE=dynamic: Settings → Appearance's Text Size, Dynamic. CC_SNAPSHOT_TEXT_SCALE=1.5: its
-        // slider (1 to 1.5).
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_TEXT_SIZE"] == "dynamic" {
-            ThemeStore.shared.appearance.textSize = .dynamic
-        }
-        if let scale = ProcessInfo.processInfo.environment["CC_SNAPSHOT_TEXT_SCALE"].flatMap(Double.init) {
-            ThemeStore.shared.appearance.textScale = scale
-        }
         let arguments = CommandLine.arguments
+        let host = WindowHost()
+        defer { host.close() }
+
+        if arguments.count >= 2 && arguments[1] == "--batch" {
+            let source = arguments.count >= 3 ? arguments[2] : "-"
+            let data: Data
+            if source == "-" {
+                data = FileHandle.standardInput.readDataToEndOfFile()
+            } else {
+                data = try Data(contentsOf: URL(fileURLWithPath: source))
+            }
+            let text = String(decoding: data, as: UTF8.self)
+            let baseEnv = ProcessInfo.processInfo.environment
+            let decoder = JSONDecoder()
+            var anyRenderFailed = false
+            var anyAlignmentFailed = false
+            for (index, rawLine) in text.split(whereSeparator: \.isNewline).enumerated() {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty { continue }
+                let job: BatchJob
+                do {
+                    job = try decoder.decode(BatchJob.self, from: Data(line.utf8))
+                } catch {
+                    FileHandle.standardError.write(Data("batch line \(index + 1): \(error)\n".utf8))
+                    anyRenderFailed = true
+                    continue
+                }
+                let env = baseEnv.merging(job.env ?? [:]) { _, override in override }
+                let outcome = autoreleasepool {
+                    run(
+                        output: URL(fileURLWithPath: job.output),
+                        width: job.width ?? 1920,
+                        height: job.height ?? 1180,
+                        page: job.page.flatMap { $0.isEmpty ? nil : $0 },
+                        mode: job.mode ?? "",
+                        env: env,
+                        logPath: job.log,
+                        host: host
+                    )
+                }
+                switch outcome {
+                case .clean: break
+                case .alignmentFailed: anyAlignmentFailed = true
+                case .renderFailed: anyRenderFailed = true
+                }
+            }
+            if anyRenderFailed { exit(1) }
+            if anyAlignmentFailed { exit(2) }
+            return
+        }
+
         let output = URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : "dashboard.png")
         let width = arguments.count > 2 ? Double(arguments[2]) ?? 1920 : 1920
         let height = arguments.count > 3 ? Double(arguments[3]) ?? 1180 : 1180
         let page = arguments.count > 4 && !arguments[4].isEmpty ? arguments[4] : nil
         let mode = arguments.count > 5 ? arguments[5] : ""
+        let outcome = run(output: output, width: width, height: height, page: page, mode: mode,
+                          env: ProcessInfo.processInfo.environment, logPath: nil, host: host)
+        switch outcome {
+        case .clean: break
+        case .alignmentFailed: exit(2)
+        case .renderFailed: exit(1)
+        }
+    }
+
+    @MainActor
+    static func run(
+        output: URL,
+        width: Double,
+        height: Double,
+        page: String?,
+        mode: String,
+        env: [String: String],
+        logPath: String?,
+        host: WindowHost
+    ) -> JobOutcome {
+        var logLines: [String] = []
+        func emitLog(_ line: String) {
+            if logPath != nil { logLines.append(line) } else { print(line) }
+        }
+        func flushLog() {
+            guard let logPath else { return }
+            let body = logLines.joined(separator: "\n") + (logLines.isEmpty ? "" : "\n")
+            try? body.write(toFile: logPath, atomically: true, encoding: .utf8)
+        }
+        defer { flushLog() }
+
+        // Reset process-global UI/audit state so batch jobs never leak into each other.
+        Theme.style = .ink
+        ThemeStore.shared.appearance = .standard
+        AlignmentAudit.reset()
+        LiveViewTilePreview.jpeg = nil
+
+        // The phone's edit hint shows on the first two edits, counted in the defaults, so whether a snapshot of edit mode
+        // had it depended on how many were drawn before. Off, unless CC_SNAPSHOT_EDIT_HINT=1 asks for it.
+        UserDefaults.standard.set(env["CC_SNAPSHOT_EDIT_HINT"] == nil ? 2 : 0, forKey: "editHintsShown")
+        var defaultFlags = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defaultFlags["CCDebugEditing"] = false
+        defaultFlags["CCDebugLocked"] = false
+        UserDefaults.standard.setVolatileDomain(defaultFlags, forName: UserDefaults.argumentDomain)
+
+        // CC_SNAPSHOT_STYLE=outline: the look before Ink (ThemeStyle.all has the names).
+        if let name = env["CC_SNAPSHOT_STYLE"],
+           let style = ThemeStyle.all.first(where: { $0.name == name }) {
+            Theme.style = style
+        }
+        // CC_SNAPSHOT_APPEARANCE=custom: Settings → Appearance's custom colors on, at their start (white tiles, black
+        // text, black); CC_SNAPSHOT_CORNER=<points>: the tiles' corner radius.
+        if env["CC_SNAPSHOT_APPEARANCE"] == "custom" {
+            ThemeStore.shared.appearance.customColors = true
+        }
+        if let corner = env["CC_SNAPSHOT_CORNER"].flatMap(Double.init) {
+            ThemeStore.shared.appearance.corner = corner
+        }
+        // CC_SNAPSHOT_OUTLINES=<points>: Appearance's tile outlines on, that wide.
+        if let width = env["CC_SNAPSHOT_OUTLINES"].flatMap(Double.init) {
+            ThemeStore.shared.appearance.outlines = true
+            ThemeStore.shared.appearance.outlineWidth = width
+        }
+        // CC_SNAPSHOT_TEXT_SIZE=dynamic: Settings → Appearance's Text Size, Dynamic. CC_SNAPSHOT_TEXT_SCALE=1.5: its
+        // slider (1 to 1.5).
+        if env["CC_SNAPSHOT_TEXT_SIZE"] == "dynamic" {
+            ThemeStore.shared.appearance.textSize = .dynamic
+        }
+        if let scale = env["CC_SNAPSHOT_TEXT_SCALE"].flatMap(Double.init) {
+            ThemeStore.shared.appearance.textScale = scale
+        }
         let screen = DebugScreen(rawValue: mode)
         // CC_SNAPSHOT_STATE=<dashboard.v1 json> renders a device's saved setup instead of the demo lineup.
-        let saved = ProcessInfo.processInfo.environment["CC_SNAPSHOT_STATE"].flatMap { FileManager.default.contents(atPath: $0) }
+        let saved = env["CC_SNAPSHOT_STATE"].flatMap { FileManager.default.contents(atPath: $0) }
         // CC_SNAPSHOT_BLACKMAGIC=<host> connects to a real Blackmagic camera over HTTPS and renders its page with what
         // the app's backend read from it.
         var live: DashboardStore?
-        if let host = ProcessInfo.processInfo.environment["CC_SNAPSHOT_BLACKMAGIC"] {
-            live = blackmagicStore(host: host)
-            if live == nil { FileHandle.standardError.write(Data("no connection to the camera\n".utf8)); exit(1) }
+        if let bmHost = env["CC_SNAPSHOT_BLACKMAGIC"] {
+            live = blackmagicStore(host: bmHost)
+            if live == nil {
+                emitLog("no connection to the camera")
+                if logPath == nil { FileHandle.standardError.write(Data("no connection to the camera\n".utf8)) }
+                return .renderFailed
+            }
         }
         // CC_SNAPSHOT_BLACKMAGIC_LIVE=<host>: the app's own store connected to a real Blackmagic camera, live view and
         // all (with CC_SNAPSHOT_ADD=liveView and CC_SNAPSHOT_WAIT for its pictures; CC_SNAPSHOT_STREAM_TO=<relay>).
         // Its stream is ended before exit.
-        if let host = ProcessInfo.processInfo.environment["CC_SNAPSHOT_BLACKMAGIC_LIVE"] {
-            live = connectedBlackmagicStore(host: host, streamTo: ProcessInfo.processInfo.environment["CC_SNAPSHOT_STREAM_TO"])
-            if live == nil { FileHandle.standardError.write(Data("no connection to the camera\n".utf8)); exit(1) }
+        if let bmHost = env["CC_SNAPSHOT_BLACKMAGIC_LIVE"] {
+            live = connectedBlackmagicStore(host: bmHost, streamTo: env["CC_SNAPSHOT_STREAM_TO"], env: env)
+            if live == nil {
+                emitLog("no connection to the camera")
+                if logPath == nil { FileHandle.standardError.write(Data("no connection to the camera\n".utf8)) }
+                return .renderFailed
+            }
         }
         // CC_SNAPSHOT_PYXIS=1: a PYXIS 12K, off-speed and overlays on, without the camera.
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_PYXIS"] != nil { live = pyxisStore() }
+        if env["CC_SNAPSHOT_PYXIS"] != nil { live = pyxisStore(env: env) }
         // CC_SNAPSHOT_PYXIS_OFFLINE=1: that PYXIS saved with what it last reported, but not connected (edit mode draws a
         // demo of it).
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_PYXIS_OFFLINE"] != nil { live = pyxisOfflineStore() }
+        if env["CC_SNAPSHOT_PYXIS_OFFLINE"] != nil { live = pyxisOfflineStore() }
         // CC_SNAPSHOT_BODIES=venice2,alexaMini: those demo bodies (MockBody's case names) side by side on one page, as an
         // automatic page draws them.
-        if let bodies = ProcessInfo.processInfo.environment["CC_SNAPSHOT_BODIES"] { live = bodiesStore(bodies) }
+        if let bodies = env["CC_SNAPSHOT_BODIES"] { live = bodiesStore(bodies, env: env) }
         let store = live ?? saved.flatMap { DashboardStore.preview(saved: $0, page: page) } ?? DashboardStore.preview(page: page)
         // CC_SNAPSHOT_TEST_MODE=1: Test Mode on (with CC_SNAPSHOT_PYXIS_OFFLINE, the offline PYXIS works as its demo).
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_TEST_MODE"] != nil { store.testMode = true }
+        if env["CC_SNAPSHOT_TEST_MODE"] != nil { store.testMode = true }
         // CC_SNAPSHOT_NOTICE=live|offline: Test Mode's notice for the page's first camera.
-        if let kind = ProcessInfo.processInfo.environment["CC_SNAPSHOT_NOTICE"], let camera = store.visibleCameras.first {
+        if let kind = env["CC_SNAPSHOT_NOTICE"], let camera = store.visibleCameras.first {
             store.previewTestModeNotice(TestModeNotice(cameraID: camera.id, label: camera.slot.label, isLive: kind == "live"))
         }
         // CC_SNAPSHOT_TALL=<n>: the page gets n more tiles below its own (Add Tile's placement), for Fit to Screen;
         // CC_SNAPSHOT_SCROLLS=1 turns Fit to Screen off for it.
-        if let extra = ProcessInfo.processInfo.environment["CC_SNAPSHOT_TALL"].flatMap(Int.init),
+        if let extra = env["CC_SNAPSHOT_TALL"].flatMap(Int.init),
            let page = store.currentPage, let camera = store.visibleCameras.first {
             store.materializeLayout(page.id)
             let kinds: [WidgetKind] = [.iso, .frameRate, .codec, .bitrate, .lut, .iris]
             for n in 0..<extra { store.addWidget(page.id, kind: kinds[n % kinds.count], cameraID: camera.id) }
-            if ProcessInfo.processInfo.environment["CC_SNAPSHOT_SCROLLS"] != nil { store.setPageScrolls(page.id, true) }
+            if env["CC_SNAPSHOT_SCROLLS"] != nil { store.setPageScrolls(page.id, true) }
         }
         // CC_SNAPSHOT_ADD=zebra,monitoring: those tiles added to the page for its first camera (Add Tile's placement).
         // kind@output sets a monitoring switch to one of the camera's outputs (falseColor@MainSDI), kind@ to every output.
-        if let tiles = ProcessInfo.processInfo.environment["CC_SNAPSHOT_ADD"]?.split(separator: ","),
+        if let tiles = env["CC_SNAPSHOT_ADD"]?.split(separator: ","),
            let page = store.currentPage, let camera = store.visibleCameras.first {
             store.materializeLayout(page.id)
             for tile in tiles {
@@ -127,7 +292,7 @@ struct DashboardSnapshot {
             }
         }
         // CC_SNAPSHOT_HALOW=1: three nodes found, one added by hand that doesn't answer, and a saved password.
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_HALOW"] != nil {
+        if env["CC_SNAPSHOT_HALOW"] != nil {
             store.credentials.setPassword("preview", for: haLowPasswordID)
             store.previewHaLowNodes([
                 HaLowNode(address: "192.0.2.2", name: "node-2", isLocal: true, state: .polling,
@@ -142,9 +307,9 @@ struct DashboardSnapshot {
             store.haLowSettings.manualAddresses = ["198.51.100.7"]
         }
         // CC_SNAPSHOT_SHOWCASE=1: demo cameras drawn as real ones, for the App Store's screenshots.
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_SHOWCASE"] != nil { store.previewAsRealCameras() }
+        if env["CC_SNAPSHOT_SHOWCASE"] != nil { store.previewAsRealCameras() }
         // CC_SNAPSHOT_MESH=1: Add Camera's mesh list has sample devices in it (documentation addresses, RFC 5737).
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_MESH"] != nil {
+        if env["CC_SNAPSHOT_MESH"] != nil {
             store.meshPreview = MeshDeviceScan(devices: [
                 MeshDevice(ip: "192.0.2.31", mac: "02:00:00:00:01:01", hostname: "SonyImagingDevice", node: "node-1"),
                 MeshDevice(ip: "192.0.2.32", mac: "7c:2e:0d:00:00:02", hostname: "camera-b", staticName: "camera-b",
@@ -155,7 +320,7 @@ struct DashboardSnapshot {
         }
 
         let png: Data?
-        let audit: String? = mode == "gallery" || ProcessInfo.processInfo.environment["CC_SNAPSHOT_AUDIT"] != nil ? "" : nil
+        let audit: String? = mode == "gallery" || env["CC_SNAPSHOT_AUDIT"] != nil ? "" : nil
         if mode == "gallery" {
             // Gallery: full tile reference sheet. Width and height are derived from content; use a tall canvas.
             let fx3 = DashboardStore.galleryController(body: .fx3, label: "C", color: .yellow, backend: GalleryNullBackend())
@@ -232,7 +397,7 @@ struct DashboardSnapshot {
                 .frame(width: GalleryView.canvasSize.width, height: GalleryView.canvasSize.height)
                 .environment(\.colorScheme, .dark)
                 .environment(\.alignmentAudit, audit)
-            png = renderInWindow(galleryView, width: GalleryView.canvasSize.width, height: GalleryView.canvasSize.height)
+            png = host.render(galleryView, width: GalleryView.canvasSize.width, height: GalleryView.canvasSize.height, env: env)
         } else if mode == "edit" || mode == "window" {
             // The dashboard through a real window: needed for customized pages (ScrollView) and edit mode.
             // CC_SNAPSHOT_LOCKED=1: the controls locked (controls gray; read-outs and the Lock tile don't).
@@ -242,42 +407,50 @@ struct DashboardSnapshot {
             // for byte the unlocked ones.
             var flags = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             flags["CCDebugEditing"] = mode == "edit"
-            flags["CCDebugLocked"] = ProcessInfo.processInfo.environment["CC_SNAPSHOT_LOCKED"] != nil
+            flags["CCDebugLocked"] = env["CC_SNAPSHOT_LOCKED"] != nil
             UserDefaults.standard.setVolatileDomain(flags, forName: UserDefaults.argumentDomain)
             // A window that isn't the app's scene: say it's active, or live view (which only streams then) never starts.
-            png = renderInWindow(DashboardView(store: store).environment(\.colorScheme, .dark).environment(\.alignmentAudit, audit)
-                                    .environment(\.scenePhase, .active),
-                                 width: width, height: height)
+            png = host.render(DashboardView(store: store).environment(\.colorScheme, .dark).environment(\.alignmentAudit, audit)
+                                .environment(\.scenePhase, .active),
+                              width: width, height: height, env: env)
         } else if let screen {
-            png = renderInWindow(DebugScreenView(store: store, screen: screen), width: width, height: height)
+            png = host.render(DebugScreenView(store: store, screen: screen), width: width, height: height, env: env)
         } else {
             let renderer = ImageRenderer(content: DashboardView(store: store)
                 .frame(width: width, height: height)
                 .environment(\.colorScheme, .dark))
             // CC_SNAPSHOT_SCALE=2 for a Retina-sharp render when checking alignment.
-            renderer.scale = Double(ProcessInfo.processInfo.environment["CC_SNAPSHOT_SCALE"] ?? "") ?? 1
+            renderer.scale = Double(env["CC_SNAPSHOT_SCALE"] ?? "") ?? 1
             png = renderer.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
         }
         guard let png else {
-            FileHandle.standardError.write(Data("render failed\n".utf8))
-            exit(1)
+            emitLog("render failed")
+            if logPath == nil { FileHandle.standardError.write(Data("render failed\n".utf8)) }
+            return .renderFailed
         }
-        try png.write(to: output)
-        print("wrote \(output.path)")
-        if ProcessInfo.processInfo.environment["CC_SNAPSHOT_BLACKMAGIC_LIVE"] != nil { endLiveViewStreams(store) }
+        do {
+            try png.write(to: output)
+        } catch {
+            emitLog("write failed: \(error)")
+            if logPath == nil { FileHandle.standardError.write(Data("write failed: \(error)\n".utf8)) }
+            return .renderFailed
+        }
+        emitLog("wrote \(output.path)")
+        if env["CC_SNAPSHOT_BLACKMAGIC_LIVE"] != nil { endLiveViewStreams(store) }
         if audit != nil {
             let findings = AlignmentAudit.report()
-            for line in findings { print("ALIGNMENT: \(line)") }
-            if !findings.isEmpty { exit(2) }
-            print("alignment: every tile lines up")
+            for line in findings { emitLog("ALIGNMENT: \(line)") }
+            if !findings.isEmpty { return .alignmentFailed }
+            emitLog("alignment: every tile lines up")
         }
+        return .clean
     }
 
 
 
     /// Demo cameras of the bodies named (`CC_SNAPSHOT_BODIES`), A, B, C… on one automatic page.
     @MainActor
-    static func bodiesStore(_ names: String) -> DashboardStore {
+    static func bodiesStore(_ names: String, env: [String: String]) -> DashboardStore {
         let labels = ["A", "B", "C", "D"]
         let colors: [SlotColor] = [.red, .blue, .yellow, .green]
         let bodies = names.split(separator: ",").compactMap { name in MockBody.allCases.first { "\($0)" == name } }
@@ -288,8 +461,8 @@ struct DashboardSnapshot {
         let page = CameraPage(name: cameras.map(\.slot.label).joined(separator: "+"), cameraIDs: cameras.map(\.slot.id))
         // CC_SNAPSHOT_RECORDING=A,B: those cameras rolling, a minute and a half into a take. CC_SNAPSHOT_OFFLINE=B: that one
         // not connected, with what it last reported.
-        let rolling = ProcessInfo.processInfo.environment["CC_SNAPSHOT_RECORDING"]?.split(separator: ",").map(String.init) ?? []
-        let offline = ProcessInfo.processInfo.environment["CC_SNAPSHOT_OFFLINE"]?.split(separator: ",").map(String.init) ?? []
+        let rolling = env["CC_SNAPSHOT_RECORDING"]?.split(separator: ",").map(String.init) ?? []
+        let offline = env["CC_SNAPSHOT_OFFLINE"]?.split(separator: ",").map(String.init) ?? []
         var states: [UUID: CameraState] = [:]
         // A second camera of a family already on the page (two VENICEs, an ALEXA Mini beside an ALEXA 35) gets its own
         // battery, card and link, as a second body on a set would: the family's demo state is one, so they'd read as
@@ -305,6 +478,10 @@ struct DashboardSnapshot {
                 state.batteryPercent = state.batteryPercent.map { max(9, $0 - 21 * earlier) }
                 state.batteryVolts = state.batteryVolts.map { $0 - 0.6 * Double(earlier) }
                 state.mediaRemainingMinutes = state.mediaRemainingMinutes.map { $0 + 27 * earlier }
+                state.mediaSlots = state.mediaSlots.map {
+                    MediaSlot(label: $0.label, remainingMinutes: $0.remainingMinutes + 27 * earlier,
+                              isActive: $0.isActive, isRecording: $0.isRecording)
+                }
                 state.latencyMilliseconds = state.latencyMilliseconds.map { $0 + 5 * earlier }
             }
             if rolling.contains(camera.slot.label) {
@@ -350,9 +527,9 @@ struct DashboardSnapshot {
 
     /// The app's store with one Blackmagic camera, connecting as the app does (20 s to connect).
     @MainActor
-    static func connectedBlackmagicStore(host: String, streamTo: String?) -> DashboardStore? {
+    static func connectedBlackmagicStore(host: String, streamTo: String?, env: [String: String]) -> DashboardStore? {
         // CC_SNAPSHOT_BM_REMOTE=<remote password>: through Remote Control. The host may be usb:<serial>.
-        let remote = ProcessInfo.processInfo.environment["CC_SNAPSHOT_BM_REMOTE"]
+        let remote = env["CC_SNAPSHOT_BM_REMOTE"]
         let connection = BlackmagicConnection(host: host, useHTTPS: true, remoteControl: remote != nil)
         let camera = SavedCamera(slot: CameraSlot(label: "A", color: .red, host: host), connection: .blackmagic(connection))
         let page = CameraPage(id: UUID(), name: "A", cameraIDs: [camera.slot.id], showsAllCameras: false)
@@ -387,8 +564,8 @@ struct DashboardSnapshot {
     /// Page "A": a PYXIS 12K in the state the backend read from one (off-speed and some overlays turned on). With
     /// CC_SNAPSHOT_REMOTE_CONTROL=1 it's saved through the camera's Remote Control (its editor shows that way in).
     @MainActor
-    static func pyxisStore() -> DashboardStore {
-        let remote = ProcessInfo.processInfo.environment["CC_SNAPSHOT_REMOTE_CONTROL"] != nil
+    static func pyxisStore(env: [String: String]) -> DashboardStore {
+        let remote = env["CC_SNAPSHOT_REMOTE_CONTROL"] != nil
         let camera = SavedCamera(slot: CameraSlot(label: "A", color: .red, host: "pyxis-12k"),
                                  connection: .blackmagic(BlackmagicConnection(host: "pyxis-12k", useHTTPS: true,
                                                                               remoteControl: remote)))
@@ -411,27 +588,6 @@ struct DashboardSnapshot {
 
     /// The PYXIS 12K as the backend reads it, off-speed and overlays on (`MockCameraBackend.pyxisSampleState`).
     static func pyxisState() -> CameraState { MockCameraBackend.pyxisSampleState() }
-
-    @MainActor
-    static func renderInWindow(_ view: some View, width: Double, height: Double) -> Data? {
-        let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        let hosting = NSHostingView(rootView: view.frame(width: width, height: height))
-        hosting.frame = frame
-        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = hosting
-        // Let SwiftUI lay out and AppKit controls draw before capturing (CC_SNAPSHOT_WAIT=<s>: longer, for live view).
-        RunLoop.main.run(until: Date().addingTimeInterval(Double(ProcessInfo.processInfo.environment["CC_SNAPSHOT_WAIT"] ?? "") ?? 0.8))
-        // CC_SNAPSHOT_SCALE=2 draws at Retina density (a headless Mac's window backing is 1x).
-        let scale = Double(ProcessInfo.processInfo.environment["CC_SNAPSHOT_SCALE"] ?? "") ?? 1
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(height * scale), bitsPerSample: 8,
-            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return nil }
-        rep.size = NSSize(width: width, height: height)
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        return rep.representation(using: .png, properties: [:])
-    }
 }
 
 /// A stand-in live view frame for the gallery: a 3:2 test card (gradient, grid, a subject), JPEG like the camera's.

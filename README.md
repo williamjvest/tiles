@@ -50,7 +50,7 @@ for iPhone, iPad and Mac. Support, terms and privacy: [tiles.toldwell.com](https
 | Sony VENICE, VENICE 2 | The camera's Web Remote | VENICE 2 |
 | Blackmagic PYXIS 12K, URSA Cine | The camera's REST API, over the network or its USB-C port | PYXIS 12K |
 | Blackmagic URSA Mini Pro 12K, Pocket cameras, PYXIS, URSA Cine | Bluetooth LE | Not yet: built from Blackmagic's protocol document |
-| ARRI ALEXA Mini, Mini LF, ALEXA 35, AMIRA | The camera's Web Remote | ALEXA Mini, all but the iris (it needs a lens that reports it) |
+| ARRI ALEXA Mini, Mini LF, ALEXA 35, AMIRA | The camera's Web Remote + CAP (Look upload/rename) | ALEXA Mini and ALEXA Mini LF (SUP 7.3.2, over HaLow), all but lens iris (needs an LDS lens) |
 
 Add Camera asks an address what it is and picks the way in; a camera on a cable is listed by itself. What each camera
 offers, and how each was checked, is in `docs/` (one file per camera family).
@@ -59,9 +59,9 @@ offers, and how each was checked, is in `docs/` (one file per camera family).
 
 - **Exposure:** ISO or EI with the camera's base, shutter angle or speed, white balance presets with Kelvin and tint,
   iris and ND.
-- **REC:** a tile only says recording once the camera does.
-- **Monitoring:** LUT on and off and which LUT, false color, zebra, focus assist, frame guides and clean feed; on a
-  Blackmagic camera, output by output. LUT import on Sony cameras.
+- **REC:** a tile only says recording once the camera does, plus a **Record All** tile for multi-camera pages.
+- **Monitoring:** LUT / Look on and off and which Look, false color, zebra, focus assist, frame guides and clean feed; on
+  Blackmagic, VENICE and ARRI cameras, output by output. LUT / Look import (`.cube`, `.aml`, `.alf4`) on Sony and ARRI cameras.
 - **Playback** with the same Live | Review switch on every camera.
 - **Live view** on a tile or full screen: about one picture a second from a Sony camera over the network (about
   58 kbit/s), its own rate over USB; 24 fps from a Blackmagic camera.

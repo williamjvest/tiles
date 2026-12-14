@@ -110,12 +110,19 @@ public enum MeshDeviceList {
     }
 
     /// A camera, by what it says about itself: Sony's cameras send `SonyImagingDevice` as their DHCP hostname (their
-    /// Wi-Fi modules carry the module maker's OUI, e.g. Murata's, so the MAC can't tell); otherwise the maker's IEEE
-    /// OUI on its network port: Blackmagic Design 7C:2E:0D, Sony Imaging Products & Solutions 2C:97:ED. A static
-    /// lease's name replaces the hostname in the lease, so a camera with one is known by that name instead. ARRI
-    /// (Arnold & Richter Cine Technik) is 84:90:00 in the IEEE register.
+    /// Wi-Fi modules carry the module maker's OUI, e.g. Murata's, so the MAC can't tell); ARRI cameras send their
+    /// model and serial (`MINI-LF-xxxxx`, `MINI-xxxxx`, `ALEXA35-xxxxx`, `AMIRA-xxxxx`); otherwise the maker's IEEE
+    /// OUI on its network port: Blackmagic Design 7C:2E:0D, Sony Imaging Products & Solutions 2C:97:ED, ARRI
+    /// (Arnold & Richter Cine Technik) 84:90:00. A static lease's name replaces the hostname in the lease, so a camera
+    /// with one is known by that name instead.
     public static func cameraMaker(hostname: String?, mac: String) -> ProfileCameraType? {
-        if hostname?.caseInsensitiveCompare("SonyImagingDevice") == .orderedSame { return .sony }
+        if let host = hostname?.uppercased() {
+            if host == "SONYIMAGINGDEVICE" { return .sony }
+            if host.hasPrefix("MINI-LF-") || host.hasPrefix("MINI-") || host.hasPrefix("ALEXA35-")
+                || host.hasPrefix("ALEXA-") || host.hasPrefix("AMIRA-") {
+                return .arri
+            }
+        }
         switch mac.lowercased().prefix(8) {
         case "7c:2e:0d": return .blackmagic
         case "2c:97:ed": return .sony

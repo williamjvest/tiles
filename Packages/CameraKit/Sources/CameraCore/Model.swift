@@ -127,6 +127,9 @@ public enum ConnectionState: Sendable, Equatable {
     /// The camera presented a different SSH host key fingerprint from the one saved on first connect.
     /// Could be a reset or replaced camera, or something impersonating it, so we stop and ask.
     case fingerprintChanged(String)
+    /// Another controller (another Tiles device, or another app) already holds this single-client camera.
+    /// Tiles pauses auto-reconnect until the other device lets go or the operator explicitly taps Take Over.
+    case inUse(String)
     case connected
     /// Was connected, but values aren't trusted until a full resync finishes (e.g. after the app was backgrounded).
     case stale
@@ -475,6 +478,54 @@ public struct ECSState: Sendable, Equatable {
     }
 }
 
+/// Slow shutter (SLS): on or off (`0xD014`) and accumulated frames (`0xD015`: 2–64 frames; 0 when unset).
+public struct SlowShutterState: Sendable, Equatable {
+    public var on: Choice<Bool>
+    /// Accumulated frames (e.g. 2, 3, 4, 5, 6, 7, 8, 16, 32, 64), or 0 when the camera reports `-`.
+    public var frames: Choice<Int>?
+
+    public init(on: Choice<Bool>, frames: Choice<Int>? = nil) {
+        self.on = on
+        self.frames = frames
+    }
+}
+
+/// Timecode settings where the camera exposes them (ALEXA Mini: `TCIsFreeRun`, `TCMode`, `TCRegenSource`,
+/// `TCConnectorMode`, `TCCountModeIsDrop`, `TCOffset`).
+public struct TimecodeSettings: Sendable, Equatable {
+    /// True = Free Run, false = Rec Run.
+    public var freeRun: Choice<Bool>?
+    /// Timecode mode: e.g. "Regen", "Preset", "Jam sync".
+    public var mode: Choice<String>?
+    /// Regeneration source: e.g. "Media", "LTC in", "EXT".
+    public var regenSource: Choice<String>?
+    /// Connector mode: e.g. "Off", "TC In", "TC Out".
+    public var connectorMode: Choice<String>?
+    /// True = Drop-frame (`;`), false = Non-drop (`:`). Only writable at 29.97 / 59.94 fps.
+    public var dropFrame: Choice<Bool>?
+    /// Timecode frame offset (−20…+20 frames).
+    public var offset: Choice<Int>?
+    /// Whether the camera can set timecode to its system clock right now (`TCSet`, locked while rolling).
+    public var canSetTimecode: Bool
+
+    public init(freeRun: Choice<Bool>? = nil, mode: Choice<String>? = nil, regenSource: Choice<String>? = nil,
+                connectorMode: Choice<String>? = nil, dropFrame: Choice<Bool>? = nil, offset: Choice<Int>? = nil,
+                canSetTimecode: Bool = false) {
+        self.freeRun = freeRun
+        self.mode = mode
+        self.regenSource = regenSource
+        self.connectorMode = connectorMode
+        self.dropFrame = dropFrame
+        self.offset = offset
+        self.canSetTimecode = canSetTimecode
+    }
+
+    public var isEmpty: Bool {
+        freeRun == nil && mode == nil && regenSource == nil
+            && connectorMode == nil && dropFrame == nil && offset == nil && !canSetTimecode
+    }
+}
+
 /// A lens motor the camera drives at a signed speed until it's told to stop: the focus near and far, the zoom wide
 /// and tele.
 public struct LensDrive: Sendable, Equatable {
@@ -561,6 +612,25 @@ public struct FileNaming: Sendable, Equatable {
 
 /// Everything the dashboard knows about one camera. A nil field means the body doesn't have that control
 /// (or hasn't reported it), and the tile for it is disabled rather than guessed.
+/// One card/drive slot reported by the camera, for the Media tile (`CameraState.mediaSlots`).
+public struct MediaSlot: Sendable, Equatable {
+    /// Short slot label ("A", "B", "1", "2", etc.).
+    public var label: String
+    /// Remaining record time in minutes (`0` means present and full).
+    public var remainingMinutes: Int
+    /// Whether this slot is currently selected as the recording target.
+    public var isActive: Bool
+    /// Whether this slot is actively being written to right now.
+    public var isRecording: Bool
+
+    public init(label: String, remainingMinutes: Int, isActive: Bool = false, isRecording: Bool = false) {
+        self.label = label
+        self.remainingMinutes = remainingMinutes
+        self.isActive = isActive
+        self.isRecording = isRecording
+    }
+}
+
 public struct CameraState: Sendable, Equatable {
     public var connection: ConnectionState = .disconnected
     /// Sony model string as reported, e.g. `ILME-FX3`, `MPC-2610`.
@@ -639,6 +709,8 @@ public struct CameraState: Sendable, Equatable {
     public var proxyStatus: String?
     /// Extended Clear Scan: the shutter at a frequency matched to a screen in shot (an FX6's).
     public var ecs: ECSState?
+    /// Slow shutter (SLS): on/off and accumulated frames (Sony PTP `0xD014` / `0xD015`, FX6/BURANO/FX5/FX3).
+    public var slowShutter: SlowShutterState?
     /// The iris on Auto: the camera sets the f-number, which reads but can't be set meanwhile.
     public var irisAuto: Choice<Bool>?
     /// The ND on Auto (an FX6's Auto ND): the camera sets the density, which reads but can't be set meanwhile.
@@ -726,6 +798,9 @@ public struct CameraState: Sendable, Equatable {
     /// The camera's own time display: its timecode, or the clip's duration (VENICE: TC/Media > Time Data Display).
     /// When true the camera reports the duration where the timecode was.
     public var timecodeShowsDuration: Choice<Bool>?
+    /// Timecode settings where the camera exposes them (ALEXA Mini: Free/Rec run, mode, regen source, connector,
+    /// drop-frame, frame offset).
+    public var timecodeSettings: TimecodeSettings?
     /// The battery in volts, for a camera whose display reads volts rather than a percentage (VENICE 2: 14.6 V).
     public var batteryVolts: Double?
     /// Minutes of battery left, for a camera set to show its battery that way (a BURANO's or an FX6's Battery Remain
@@ -736,6 +811,9 @@ public struct CameraState: Sendable, Equatable {
     /// dummy battery on external power). nil on its own battery, or where the camera doesn't say.
     public var powerSource: String?
     public var mediaRemainingMinutes: Int?
+    /// Per-card remaining time and active/recording state for multi-slot cameras (Sony A/B, VENICE AXS/SxS,
+    /// ALEXA A/B, Blackmagic disks). Empty when only a single aggregate reading or no cards are reported.
+    public var mediaSlots: [MediaSlot] = []
     /// Wall-clock time at which the current take began, confirmed by the camera reporting RecordingState.recording.
     /// nil when not recording or before the first confirmed start. Drive take-runtime display from this, not
     /// from a local estimate: the FX3 does not expose 0xD120 Recording Duration over PTP [fixtures/fx3-tc-battery-2026-10-09.txt].

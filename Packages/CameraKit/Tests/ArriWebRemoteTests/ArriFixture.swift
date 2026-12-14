@@ -96,7 +96,8 @@ enum ArriFixture {
                         ("ExposureToolEvf", "ExposureTool"), ("ExposureToolSdi1", "ExposureTool"),
                         ("ExposureToolSdi2", "ExposureTool"), ("FocusToolEvf", "FocusTool"),
                         ("FocusToolSdi1", "FocusTool"), ("TestImage", "TestImage"), ("GuiMode", "GuiMode"),
-                        ("SDI1Processing", "SDIProcessing"), ("SDI2Processing", "SDIProcessing")]
+                        ("SDI1Processing", "SDIProcessing"), ("SDI2Processing", "SDIProcessing"),
+                        ("TCMode", "TCMode"), ("TCRegenSource", "TCRegenSource"), ("TCConnectorMode", "TCConnectorMode")]
         for (name, type) in declared {
             lines.append("b.\(name)={name:\"\(name)\",value:\"X\",type:\"\(type)\"};")
         }
@@ -117,7 +118,10 @@ enum ArriFixture {
             FocusTool:["OFF","PEAKING"],
             TestImage:["OFF","COLOR_BARS"],
             GuiMode:["NORMAL","OVERLAY_MENU","PLAYBACK","ERASE"],
-            SDIProcessing:["CLEAN","PROCESSED"]
+            SDIProcessing:["CLEAN","PROCESSED"],
+            TCMode:["REGEN","PRESET","JAMSYNC"],
+            TCRegenSource:["MEDIA","LTC","TC_EXT"],
+            TCConnectorMode:["OFF","TC_IN","TC_OUT"]
             };
             var a = {en:{}};
             """)
@@ -135,7 +139,10 @@ enum ArriFixture {
         labels += [("ExposureTool_OFF", "Off"), ("ExposureTool_FALSE_COLOR", "False Color"),
                    ("ExposureTool_ZEBRA", "Zebra"), ("FocusTool_OFF", "Off"), ("FocusTool_PEAKING", "Peaking"),
                    ("TestImage_OFF", "Off"), ("TestImage_COLOR_BARS", "Color Bars"),
-                   ("SDIProcessing_CLEAN", "Clean"), ("SDIProcessing_PROCESSED", "Processed")]
+                   ("SDIProcessing_CLEAN", "Clean"), ("SDIProcessing_PROCESSED", "Processed"),
+                   ("TCMode_REGEN", "Regen"), ("TCMode_PRESET", "Preset"), ("TCMode_JAMSYNC", "Jam sync"),
+                   ("TCRegenSource_MEDIA", "Media"), ("TCRegenSource_LTC", "LTC in"), ("TCRegenSource_TC_EXT", "EXT"),
+                   ("TCConnectorMode_OFF", "Off"), ("TCConnectorMode_TC_IN", "TC In"), ("TCConnectorMode_TC_OUT", "TC Out")]
         for (key, label) in labels { lines.append("a.en.ENUM_\(key)=\"\(label)\";") }
         lines.append("a.en.ENUM_PlaybackSpeed_FWD_2=\"2x\";")
         return lines.joined(separator: "\n")

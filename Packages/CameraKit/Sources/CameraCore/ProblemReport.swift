@@ -170,6 +170,7 @@ extension ProblemReport {
         case .connecting: text = "Connecting"
         case .awaitingApproval: text = "Waiting for approval on the camera"
         case .fingerprintChanged: text = "Stopped: the camera's fingerprint changed"
+        case .inUse(let reason): text = "Paused: \(reason)"
         case .stale: text = "Reading the camera again"
         case .failed(let reason): text = "Couldn't connect: \(reason)"
         case .disconnected: text = "Not connected"

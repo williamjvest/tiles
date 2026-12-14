@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Every camera the app knows about, the pages that group them, and which page is showing.
 @MainActor
@@ -12,19 +15,23 @@ public final class DashboardStore {
         cameras.contains {
             switch $0.state.connection {
             case .connecting, .awaitingApproval, .connected, .stale: true
-            case .disconnected, .fingerprintChanged, .failed: false
+            case .disconnected, .fingerprintChanged, .inUse, .failed: false
             }
         }
     }
 
     /// App to the background / foreground (iOS): close every camera cleanly, then reconnect on return.
-    /// Also stops / resumes HaLow polling — nothing polls in the background. A camera held for the Terms of Use stays
-    /// unconnected: resuming would connect it.
+    /// Also stops / resumes HaLow polling and single-client peer leases — nothing advertises in the background.
     public func suspendAll() {
+        takingOver.removeAll()
+        singleClientLease.stop()
         cameras.filter { !isHeld($0) }.forEach { $0.suspend() }
         withHaLowMonitor { await $0.setForeground(false) }
     }
     public func resumeAll() {
+        if startsCameras, cameras.contains(where: { isManagedSingleClient($0) && !isHeld($0) }) {
+            singleClientLease.startBrowsing()
+        }
         cameras.filter { !isHeld($0) }.forEach { $0.resume() }
         withHaLowMonitor { await $0.setForeground(true) }
     }
@@ -49,6 +56,31 @@ public final class DashboardStore {
 
     private func startIfAllowed(_ controller: CameraController) {
         guard startsCameras, !isHeld(controller) else { return }
+        guard isManagedSingleClient(controller) else {
+            controller.start()
+            return
+        }
+        singleClientLease.startBrowsing()
+        if let owner = singleClientLease.peerOwner(for: controller.slot.host) {
+            controller.start(connectImmediately: false)
+            controller.holdInUse("In use by \(owner)")
+            return
+        }
+        if singleClientLease.needsInitialPeek() {
+            controller.start(connectImmediately: false)
+            let id = controller.id
+            let host = controller.slot.host
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, let live = self.camera(id), !self.isHeld(live) else { return }
+                if let owner = self.singleClientLease.peerOwner(for: host) {
+                    live.holdInUse("In use by \(owner)")
+                } else {
+                    live.connectNow()
+                }
+            }
+            return
+        }
         controller.start()
     }
     public private(set) var pages: [CameraPage] = []
@@ -59,6 +91,8 @@ public final class DashboardStore {
 
     @ObservationIgnored private var saved: [UUID: SavedCamera] = [:]
     @ObservationIgnored private var usbArrivals: USBCameraArrivals?
+    @ObservationIgnored private let singleClientLease: SingleClientLease
+    @ObservationIgnored private var takingOver: Set<UUID> = []
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let startsCameras: Bool
     @ObservationIgnored private let makeBackend: BackendFactory
@@ -382,6 +416,7 @@ public final class DashboardStore {
         self.defaults = defaults
         self.credentials = credentials
         self.haLowMonitor = HaLowMonitor(credentialStore: credentials)
+        self.singleClientLease = SingleClientLease(deviceName: Self.localDeviceName())
         self.startsCameras = startCameras
         self.holdsRealCameras = holdsRealCameras
         self.makeBackend = makeBackend
@@ -395,6 +430,7 @@ public final class DashboardStore {
            let names = try? JSONDecoder().decode([String: String].self, from: data) {
             self.lutNames = names
         }
+        wireSingleClientLease()
         for camera in cameras {
             let controller = makeController(camera, initialState: initialStates[camera.slot.id] ?? CameraState())
             self.cameras.append(controller)
@@ -1013,10 +1049,136 @@ public final class DashboardStore {
             self?.checkFX3AutoPage(for: updated)
             self?.addFalseColorLUTIfMissing(updated)
             self?.noteConnectionChange(updated)
+            self?.syncSingleClientClaims(for: updated)
         }
         controller.onCommand = { [weak self] command in
             self?.fanOut(command, from: id)
         }
+        controller.onTakeOver = { [weak self] target in
+            self?.handleTakeOver(target)
+        }
+        controller.onResume = { [weak self] target in
+            self?.handleResume(target)
+        }
+    }
+
+    // MARK: Single-client peer coordination
+
+    private static func localDeviceName() -> String {
+        #if os(iOS)
+        return UIDevice.current.name
+        #else
+        return Host.current().localizedName ?? "another Tiles Mac"
+        #endif
+    }
+
+    private func isManagedSingleClient(_ controller: CameraController) -> Bool {
+        guard startsCameras, let entry = saved[controller.id] else { return false }
+        return entry.connection.isSingleClient(host: controller.slot.host)
+            && !SingleClientLease.isLoopback(controller.slot.host)
+    }
+
+    private func wireSingleClientLease() {
+        singleClientLease.setCallbacks(
+            onPeersChanged: { [weak self] owners in
+                Task { @MainActor [weak self] in
+                    self?.handlePeerLeasesChanged(owners)
+                }
+            },
+            onReleaseRequested: { [weak self] host, requester in
+                Task { @MainActor [weak self] in
+                    self?.handleReleaseRequested(host: host, requester: requester)
+                }
+            }
+        )
+    }
+
+    private func syncSingleClientClaims(for updated: CameraController? = nil) {
+        if let updated, updated.state.connection == .connected {
+            takingOver.remove(updated.id)
+        }
+        let hosts = Set(cameras.compactMap { cam -> String? in
+            guard isManagedSingleClient(cam), cam.state.connection == .connected else { return nil }
+            return SingleClientLease.normalizeHost(cam.slot.host)
+        })
+        singleClientLease.setClaimedHosts(hosts)
+    }
+
+    private func handlePeerLeasesChanged(_ owners: [String: String]) {
+        for cam in cameras where isManagedSingleClient(cam) && !isHeld(cam) {
+            let key = SingleClientLease.normalizeHost(cam.slot.host)
+            if let owner = owners[key] {
+                guard !takingOver.contains(cam.id) else { continue }
+                switch cam.state.connection {
+                case .connecting, .failed, .disconnected:
+                    cam.holdInUse("In use by \(owner)")
+                default:
+                    break
+                }
+            } else if case .inUse = cam.state.connection {
+                // Peer let go on mDNS: reconnect automatically.
+                cam.connectAfterPeerRelease()
+            }
+        }
+    }
+
+    private func handleReleaseRequested(host: String, requester: String) {
+        let key = SingleClientLease.normalizeHost(host)
+        for cam in cameras where isManagedSingleClient(cam)
+            && SingleClientLease.normalizeHost(cam.slot.host) == key {
+            takingOver.remove(cam.id)
+            cam.holdInUse("Taken over by \(requester)")
+        }
+        syncSingleClientClaims()
+    }
+
+    private func handleTakeOver(_ controller: CameraController) {
+        let id = controller.id
+        let host = controller.slot.host
+        let isVenice = saved[id]?.connection.venice != nil
+        takingOver.insert(id)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let released = await self.singleClientLease.requestRelease(host: host)
+            if released {
+                // Give the peer's camera socket a beat to close cleanly (VENICE has a short release cooldown).
+                try? await Task.sleep(for: .milliseconds(isVenice ? 1200 : 400))
+            }
+            guard let live = self.camera(id), !self.isHeld(live) else {
+                self.takingOver.remove(id)
+                return
+            }
+            live.connectNow()
+            try? await Task.sleep(for: .seconds(6))
+            self.takingOver.remove(id)
+        }
+    }
+
+    private func handleResume(_ controller: CameraController) {
+        guard isManagedSingleClient(controller) else {
+            controller.connectNow()
+            return
+        }
+        singleClientLease.startBrowsing()
+        if let owner = singleClientLease.peerOwner(for: controller.slot.host) {
+            controller.holdInUse("In use by \(owner)")
+            return
+        }
+        if singleClientLease.needsInitialPeek() {
+            let id = controller.id
+            let host = controller.slot.host
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, let live = self.camera(id), !self.isHeld(live) else { return }
+                if let owner = self.singleClientLease.peerOwner(for: host) {
+                    live.holdInUse("In use by \(owner)")
+                } else {
+                    live.connectNow()
+                }
+            }
+            return
+        }
+        controller.connectNow()
     }
 
     /// Link groups: a linked command sent from one camera on the current page goes to every other camera on
@@ -1076,6 +1238,8 @@ public final class DashboardStore {
         cameras[index].disconnect()
         cameras.remove(at: index)
         saved[id] = nil
+        takingOver.remove(id)
+        syncSingleClientClaims()
         credentials.setPassword(nil, for: id)
         for page in pages.indices {
             pages[page].cameraIDs.removeAll { $0 == id }
